@@ -1,33 +1,39 @@
 package: github
 kind: integration
-version: 3
+version: 4
 title: GitHub
 description: |
   GitHub's own tools and git, through the edge: an agent reads a
-  repository and its CI, pushes its agent/* branches with git, and opens a
-  pull request from one.
+  repository and its CI, pushes with git, and opens a pull request from an
+  agent/* branch.
+
+  Before you add it, set at GitHub what may be pushed. GitHub decides that,
+  by the repository's rulesets (or branch protection) and by the token's own
+  rights: AgentBus does not limit a push to some branches, and refuses no
+  tag, delete or forced push. Use a fine-grained token for the repositories
+  you mean, with no more than it needs, and a ruleset that keeps main, and
+  every other branch and tag you care for, from being pushed, forced or
+  deleted by it. A token that may bypass a ruleset is not limited by it.
 
   Control adds the person's token, set as the secret integration/github
   (PUT /api/v0/secrets/integration/github); no turn ever holds it. The
   rules decide who calls each tool, by its name: github_<tool>, and
-  github_git_read and github_git_push for git. A push through the edge
-  updates refs/heads/agent/* only, never a tag or another branch, and only
-  as a fast-forward. A pull request is opened only in the configured
-  repository, from an agent/* branch, onto main (checks below, read at the
-  edge before the call leaves). Merge is not offered, nor is a change to a
-  pull request (update_pull_request), nor GitHub's tools that write a
-  branch by name (create_branch, push_files, create_or_update_file,
-  delete_file): git's push makes the agent/* branch.
+  github_git_read and github_git_push for git. A pull request is opened
+  only in the configured repository, from an agent/* branch, onto main
+  (checks below, read at the edge before the call leaves). Merge is not
+  offered, nor is a change to a pull request (update_pull_request), nor
+  GitHub's tools that write a branch by name (create_branch, push_files,
+  create_or_update_file, delete_file): git's push makes the branch.
 
   git: the remote is <AgentBus>/api/v0/integrations/github/git/<owner>/<repo>.git
   (GET /api/v0/integrations/github names it), and git sends the turn's own
   token as a bearer token in its http.extraHeader; push HEAD to
-  refs/heads/agent/<name>. The turn talks to control's mirror of the
-  repository, never to GitHub: control fetches and pushes with the token,
-  and nothing of GitHub's own (its messages, its headers) reaches the turn.
-  The repository's content is its own: a token committed into it is not
-  hidden. GitHub is configuration here, an endpoint and a secret; git is
-  the same adapter for every git host.
+  refs/heads/agent/<name>, which a pull request needs. Control adds the
+  token and passes git's bytes on to GitHub, unread, and GitHub's answer
+  back: a refused push shows GitHub's own reason. The repository's content
+  is its own: a token committed into it is not hidden. GitHub is
+  configuration here, an endpoint and a secret; git works the same with
+  every git host.
 inputs:
   type: object
   properties:
@@ -75,5 +81,3 @@ spec:
   git:
     endpoint: $inputs.git_endpoint
     user: x-access-token
-    push:
-      - refs/heads/agent/*

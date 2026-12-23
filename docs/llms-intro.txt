@@ -149,14 +149,19 @@ your environment, and add `<owner>/<repo>.git` for a git remote. Send your turn'
 git -c http.extraHeader="Authorization: Bearer $AGENTBUS_TOKEN" push "$AGENTBUS_URL<remote>o/r.git" HEAD:refs/heads/agent/<name>
 ```
 
-git talks to AgentBus's mirror of the repository, not to GitHub: reading the refs brings the mirror up
-to GitHub first, and a push reaches GitHub only after the rules allow it, then lands in the mirror once
-GitHub has it. Messages are AgentBus's own, never GitHub's.
+AgentBus passes git's own bytes on to the service, with the person's credential added, and the answer
+back. So clone, fetch and push work as they do anywhere, and a refused push shows the service's own reason.
 
 For GitHub that is `"$AGENTBUS_URL/api/v0/integrations/github/git/o/r.git"`.
 
-A push updates one `agent/*` branch at a time, as a fast-forward. Another branch, a tag, a delete, a
-forced push or a branch that moved since you fetched is refused, and git shows why. An integration's package may check a tool's arguments: GitHub's
+What a push may do is the service's to say, by its own rules. Push to a new `agent/*` branch unless you
+were asked for another: a pull request through GitHub's tools takes only those. If the push itself fails
+with only `HTTP 403`, the AgentBus rules or the person refused it, or the service did (git shows no more of a
+refused push); `HTTP 502` means the service could not take the call. A push over 1 MiB is two requests, so where
+the rules ask the person about pushes they are asked twice; `git -c http.postBuffer=<bytes>`, larger than the
+push, makes it one.
+
+An integration's package may check a tool's arguments: GitHub's
 opens a pull request only in its configured repository, from an `agent/*` branch, onto `main`, and a
 call outside that is refused before anything is sent. Fetch the base branch the same way, and rebase on it, before you push
 to a new `agent/*` branch.

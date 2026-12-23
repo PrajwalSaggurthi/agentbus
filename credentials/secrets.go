@@ -323,10 +323,15 @@ type SenderOptions struct {
 	// DisableCompression asks the vendor for no compressed reply, so it
 	// reaches the agent as the vendor sent it.
 	DisableCompression bool
+	// HTTP1 keeps to HTTP/1.1, so each call under way has a connection of
+	// its own: a call whose side stopped reading then holds up no other, as
+	// it can on an HTTP/2 connection they share.
+	HTTP1 bool
 }
 
 // NewSender is a Sender of this package's own transport, built field by
-// field: Go's dialer, TLS and HTTP/2 with the limits above, and o.
+// field: Go's dialer and TLS, and HTTP/2 unless o says not, with the limits
+// above, and o.
 func NewSender(o SenderOptions) *Sender {
 	dialer := &net.Dialer{Timeout: senderDialTimeout, KeepAlive: senderDialKeepAlive}
 	t := &http.Transport{
@@ -337,6 +342,11 @@ func NewSender(o SenderOptions) *Sender {
 		IdleConnTimeout:     senderIdleConnTimeout,
 		TLSHandshakeTimeout: handshakeLimit,
 		DisableCompression:  o.DisableCompression,
+	}
+	if o.HTTP1 {
+		t.ForceAttemptHTTP2 = false
+		t.Protocols = new(http.Protocols)
+		t.Protocols.SetHTTP1(true)
 	}
 	if len(o.RootsPEM) > 0 {
 		roots := x509.NewCertPool()

@@ -144,21 +144,32 @@ call. No turn is given it. Your permission rules decide which of its tools a
 turn may use. Removing the integration removes its token. An agent acts there
 with the token's rights, so give it a token that can do no more than you want.
 
-**An integration's git.** Git that a turn runs through an integration never
-talks to the service. (Git it runs with your own credentials does, as in your
-terminal.) Control keeps a mirror of each repository in the `mirrors` folder of
-its data folder. It fetches and pushes with the token, and the turn talks only
-to the mirror, with its own turn token.
+**An integration's git.** Git that a turn runs through an integration goes to
+the service through control. (Git it runs with your own credentials does not, as
+in your terminal.) Control adds the token and passes git's own bytes on, both
+ways, without reading them. The turn signs in to control with its own turn
+token, which never goes to the service.
 
-- **What a turn gets:** the repository's own content, as it is. That is its
-  files, commits, and branch and tag names. No header, message or report of the
-  service reaches the turn. A token someone committed to the repository is part
-  of its content, and is not hidden.
-- **What a push does:** it is received in a place of its own. That is read only
-  to check the rules and to push to the service, and is removed when the push
-  ends, or at the next start if control stopped in the middle.
-- **What the mirror holds:** only what control fetched from the service. No turn
-  can fetch from it what a push brought and the service never got.
+- **The service decides what a push may do.** AgentBus limits no branch and
+  refuses no tag, delete or forced push. At GitHub that is the repository's
+  rulesets and the token's own rights. Set them before you add the integration,
+  and check that the token cannot bypass them. Your permission rules decide
+  whether a turn may fetch or push at all, and an Ask rule shows you the
+  repository.
+- **What a turn gets:** git's own answer, as the service wrote it: the
+  repository's content, and the service's messages, such as why it refused a
+  branch. No header of the service reaches the turn, and a page or an error of
+  the service is replaced by AgentBus's own words. A token someone committed to
+  the repository is part of its content, and is not hidden.
+- **What AgentBus does not check:** the answer's body is passed on unread. A
+  service that wrote your token into its own git answer would hand it to the
+  turn. You trust the service with the token when you add it.
+- **What the record says:** who called, the repository, fetch or push, the
+  service's status and the bytes each way. A push recorded with status 200 may
+  still have been refused: git's own answer says so, and AgentBus does not read
+  it.
+- **A request already under way** when you remove the integration or change its
+  token goes on to its end. New ones stop at once.
 
 **The network.** AgentBus listens on this machine only, unless you start it with
 another `-listen` address. Then the API key guards the API. The paths that lead
@@ -306,15 +317,6 @@ make one of them worse is.
 - **Where the disk cannot clone files, such as ext4, a copy may be a full
   copy.**
 
-### Integrations' git
-
-- **A large repository can use much memory on control.** The git library
-  AgentBus uses, go-git, decodes a pack in memory, and AgentBus cannot bound
-  that. One first clone of a 108 MB repository of 20,000 commits peaked at 1.0
-  GB (measured 2026-12-21). At most four mirror operations run at once, so the
-  worst case is about four of those. A larger repository costs more. A push that
-  waits for your answer holds none of go-git's memory.
-
 ### How keys are hidden in the record
 
 The record is the events and the kept model calls. AgentBus hides a key in it in
@@ -386,8 +388,7 @@ when a fix is out.
 - **The gateway.** AgentBus sending a login or key anywhere but to its own
   vendor, or forwarding a call without the turn's rules.
 - **Integrations.** AgentBus giving a token to a turn, or sending it to a host
-  it was not set for, a push that goes out without the rules, or a turn that
-  fetches what the service never got.
+  it was not set for, or a fetch or a push that goes out against your rules.
 - **Approvals that grant more than you approved.**
 - **Joining.** A machine that takes work without your approval, or that takes
   another machine's place.
@@ -397,6 +398,7 @@ when a fix is out.
 
 - Getting a command past Forbid or Ask by writing it another way.
 - What a Direct agent can do.
-- A token committed to a repository that reaches a turn through the mirror.
-- A large repository that uses much memory on control.
+- A token committed to a repository that reaches a turn through git.
+- A push the service took that you did not want: the service's own rules and the
+  token's rights decide that.
 - Anything under [Known limits](#known-limits), unless you can make it worse.

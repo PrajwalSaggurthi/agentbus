@@ -34,9 +34,10 @@ type fakeGitHub struct {
 	root string // GIT_PROJECT_ROOT
 
 	mu      sync.Mutex
-	mcp     int      // MCP requests
-	headers []string // every header value sent to it
-	calls   []string // tools/call names
+	silent  func(w http.ResponseWriter, r *http.Request) // answers git in the backend's place, when set
+	mcp     int                                          // MCP requests
+	headers []string                                     // every header value sent to it
+	calls   []string                                     // tools/call names
 }
 
 func newFakeGitHub(t *testing.T) *fakeGitHub {
@@ -64,6 +65,15 @@ func newFakeGitHub(t *testing.T) *fakeGitHub {
 			}
 			r2 := r.Clone(r.Context())
 			r2.URL.Path = strings.TrimPrefix(r.URL.Path, "/git")
+			// net/http/cgi takes no chunked body; git http-backend does.
+			r2.TransferEncoding = nil
+			g.mu.Lock()
+			silent := g.silent
+			g.mu.Unlock()
+			if silent != nil {
+				silent(w, r2)
+				return
+			}
 			git.ServeHTTP(w, r2)
 		case r.URL.Path == "/mcp/":
 			g.serveMCP(w, r)
@@ -199,8 +209,8 @@ func mustEdgeGit(t *testing.T, dir string, args ...string) string {
 // holds integration.requested before integration.completed, kind tool:send,
 // secret integration/github. A turn whose rules do not allow them does not
 // list them. git's own push through the edge lands a commit with a deleted,
-// a binary and an executable file on agent/*; main, a tag and a
-// non-fast-forward are refused at the edge. With the secret removed a call
+// a binary and an executable file (TestXProcGitOperations does the rest of
+// git). With the secret removed a call
 // is refused and nothing leaves. The token is in no answer, event, log or
 // file of control's (but its secret file) or the runner's.
 // edgeFixture is control and a separate runner process, a fake GitHub with
@@ -416,39 +426,6 @@ func TestXProcGitHubThroughTheEdge(t *testing.T) {
 	if b := mustEdgeGit(t, bare, "cat-file", "-p", "agent/s1:bin.dat"); !strings.Contains(b, "x") {
 		t.Fatalf("bin.dat: %q", b)
 	}
-	mainTip := mustEdgeGit(t, bare, "rev-parse", "main")
-	// main and a tag are refused at the edge, with git showing why.
-	for _, ref := range []string{"HEAD:refs/heads/main", "HEAD:refs/tags/v1"} {
-		out, ok := edgeGit(t, work, "-c", auth, "push", remote, ref)
-		if ok || !strings.Contains(out, "updates only refs/heads/agent/*") {
-			t.Fatalf("push %s: %v %s", ref, ok, out)
-		}
-	}
-	if mustEdgeGit(t, bare, "rev-parse", "main") != mainTip {
-		t.Fatal("main moved")
-	}
-	if out, _ := edgeGit(t, bare, "tag", "-l"); strings.TrimSpace(out) != "" {
-		t.Fatalf("a tag landed: %s", out)
-	}
-	// A non-fast-forward (an amended commit, forced) is refused.
-	s1 := mustEdgeGit(t, bare, "rev-parse", "agent/s1")
-	mustEdgeGit(t, work, "commit", "-q", "--amend", "-m", "rewritten")
-	out, ok := edgeGit(t, work, "-c", auth, "push", "--force", remote, "HEAD:refs/heads/agent/s1")
-	if ok || !strings.Contains(out, "fast-forward") {
-		t.Fatalf("force push: %v %s", ok, out)
-	}
-	if mustEdgeGit(t, bare, "rev-parse", "agent/s1") != s1 {
-		t.Fatal("agent/s1 was rewritten")
-	}
-	// A plain fast-forward on agent/s1 still goes.
-	mustEdgeGit(t, work, "reset", "-q", "--hard", s1)
-	os.WriteFile(filepath.Join(work, "more.txt"), []byte("more\n"), 0o644)
-	mustEdgeGit(t, work, "add", "-A")
-	mustEdgeGit(t, work, "commit", "-q", "-m", "more")
-	if out, ok := edgeGit(t, work, "-c", auth, "push", remote, "HEAD:refs/heads/agent/s1"); !ok {
-		t.Fatalf("fast-forward: %s", out)
-	}
-
 	// The record: requested before completed, by name, kind and secret.
 	var events []map[string]any
 	testwait.Until(t, "the integration events in the session's record", func() bool {
@@ -464,7 +441,7 @@ func TestXProcGitHubThroughTheEdge(t *testing.T) {
 				n++
 			}
 		}
-		return n >= 6
+		return n >= 9 // 4 pull requests, a clone's 3 requests and a push's 2
 	})
 	var req1, done1 int = -1, -1
 	for i, e := range events {
@@ -493,14 +470,18 @@ func TestXProcGitHubThroughTheEdge(t *testing.T) {
 	if req1 < 0 || done1 < req1 {
 		t.Fatalf("requested at %d, completed at %d", req1, done1)
 	}
-	var refusedPush bool
+	var pushed bool
 	for _, e := range events {
-		if e["kind"] == "integration.completed" && e["tool_name"] == "github_git_push" && strings.Contains(fmt.Sprint(e["error"]), "refs/heads/main") {
-			refusedPush = true
+		by, _ := e["by"].(map[string]any)
+		if e["kind"] == "integration.completed" && e["tool_name"] == "github_git_push" && e["repository"] == "o/r" && e["status"] == float64(200) &&
+			e["integration_kind"] == "tool:send" && by["turn"] == st.Turn {
+			sent, _ := e["integration_sent_bytes"].(float64)
+			got, _ := e["integration_bytes"].(float64)
+			pushed = sent > 100 && got > 0
 		}
 	}
-	if !refusedPush {
-		t.Error("no integration.completed says the push to main was refused")
+	if !pushed {
+		t.Error("no integration.completed holds the push: its turn, repository, status and the bytes each way")
 	}
 
 	// With the secret removed, a call is refused and nothing leaves.

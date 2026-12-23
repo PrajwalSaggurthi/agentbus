@@ -64,7 +64,6 @@ import (
 	"github.com/staysup/agentbus/event"
 	"github.com/staysup/agentbus/folders"
 	"github.com/staysup/agentbus/gateway"
-	"github.com/staysup/agentbus/gitmirror"
 	"github.com/staysup/agentbus/harness"
 	"github.com/staysup/agentbus/ids"
 	"github.com/staysup/agentbus/integration"
@@ -1272,19 +1271,6 @@ func start(c config) (*service, error) {
 			return nil, err
 		}
 		acfg.Integrations = ints
-		// The git adapter's mirrors of the integrations' repositories, in
-		// the data folder: control's own, never a person's folder. The
-		// mirrors package gets an os.Root on that folder and opens no path
-		// of its own, so every file it touches is under it.
-		mirrors, err := openMirrors(filepath.Join(c.home, mirrorsDir))
-		if err != nil {
-			ln.Close()
-			svcLog.Close()
-			st.Close()
-			closeQ()
-			return nil, err
-		}
-		acfg.Mirrors = mirrors
 	}
 	var relayHandler http.Handler
 	if runnerJobs != nil {
@@ -2145,10 +2131,6 @@ const subscriptionsDir = "subscriptions"
 // per name (credentials.Files), in its data folder.
 const secretsDir = "secrets"
 
-// mirrorsDir holds the git adapter's mirrors of the integrations'
-// repositories, under control's data folder (package gitmirror).
-const mirrorsDir = "mirrors"
-
 // integrationsDir holds the integrations store's file (package
 // integration), under control's data folder. Before the store had a folder
 // of its own it kept integrations.json in the data folder itself; no
@@ -2163,21 +2145,6 @@ func openStoreRoot(dir string) (*os.Root, error) {
 		return nil, err
 	}
 	return os.OpenRoot(dir)
-}
-
-// openMirrors opens the mirrors folder as the one os.Root the git adapter
-// works in.
-func openMirrors(dir string) (*gitmirror.Mirrors, error) {
-	root, err := openStoreRoot(dir)
-	if err != nil {
-		return nil, err
-	}
-	m, err := gitmirror.New(root)
-	if err != nil {
-		root.Close()
-		return nil, err
-	}
-	return m, nil
 }
 
 // openIntegrations opens the integrations store's folder as its os.Root.

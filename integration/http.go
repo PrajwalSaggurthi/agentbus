@@ -2,9 +2,9 @@ package integration
 
 // The HTTP form: a path of a request/response API passed through as it is,
 // with the secret added at the edge. It knows no protocol beyond HTTP:
-// git's smart HTTP is never passed through here (the git form, gitmirror,
-// serves it from a mirror), its paths are refused when an integration is
-// added, and an answer of git's own type is never passed on.
+// git's smart HTTP is never passed through here (the git form, git.go,
+// streams it), its paths are refused when an integration is added, and an
+// answer of git's own type is never passed on.
 
 import (
 	"bytes"

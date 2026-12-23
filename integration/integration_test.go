@@ -24,7 +24,7 @@ func goodInput() Input {
 		Tools: map[string]string{"get_me": KindRead, "create_pull_request": KindSend, "odd": ""}},
 		HTTP: &HTTPInput{Endpoint: "https://api.example/", Auth: AuthBasic, User: "x-access-token",
 			Paths: []HTTPPath{{Name: "set_label", Method: "POST", Match: "repos/*/*/labels", Kind: KindSend}}},
-		Git: &GitInput{Endpoint: "https://git.example/", User: "x-access-token", Push: []string{"refs/heads/agent/*"}}}
+		Git: &GitInput{Endpoint: "https://git.example/", User: "x-access-token"}}
 }
 
 // Check makes the record: the secret is integration/<name>, a tool with no
@@ -64,8 +64,6 @@ func TestCheck(t *testing.T) {
 		{"http.paths[0].match", func(in *Input) { in.HTTP.Paths[0].Match = "*/r.git/*" }},
 		{"git.endpoint", func(in *Input) { in.Git.Endpoint = "http://git.example" }},
 		{"git.user", func(in *Input) { in.Git.User = "a:b" }},
-		{"git.push", func(in *Input) { in.Git.Push = nil }},
-		{"git.push[0]", func(in *Input) { in.Git.Push = []string{"refs/tags/*"} }},
 		{"http.paths[0]", func(in *Input) { in.HTTP.Paths[0].Name = GitPush }},
 		{"", func(in *Input) { in.MCP, in.HTTP, in.Git = nil, nil, nil }},
 	} {
@@ -278,57 +276,6 @@ func TestPassGivesNothingOfTheAnswerBack(t *testing.T) {
 	leaks("401", w, err)
 	if !errors.As(err, &ref) || ref.Status != http.StatusUnauthorized || ref.Why != refusedToken || w.Body.Len() != 0 || sent.Status != 401 {
 		t.Fatalf("401: %v %+v %q", err, sent, w.Body.String())
-	}
-}
-
-// GitClient is the git adapter's credential handle: the bound secret as
-// Basic with the git form's user, on the git endpoint's host only, no
-// redirect followed; with the secret set again, it sends nothing and says
-// why in fixed words.
-func TestGitClientCarriesTheBoundSecretOnly(t *testing.T) {
-	var got []string
-	elsewhere := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		got = append(got, "elsewhere "+r.Header.Get("Authorization"))
-	}))
-	defer elsewhere.Close()
-	svc := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		got = append(got, r.Header.Get("Authorization"))
-		if r.URL.Path == "/away" {
-			http.Redirect(w, r, elsewhere.URL+"/steal", http.StatusFound)
-		}
-	}))
-	defer svc.Close()
-	in := goodInput()
-	in.Git.Endpoint = svc.URL
-	rec, _ := Check(in)
-	f := secrets(t)
-	e := &Edge{Secrets: f}
-	rec = bound(t, e, rec)
-	c, why, err := e.GitClient(rec)
-	if err != nil {
-		t.Fatal(err)
-	}
-	for _, u := range []string{svc.URL + "/o/r.git/info/refs", svc.URL + "/away", elsewhere.URL + "/x"} {
-		if resp, err := c.Get(u); err == nil {
-			resp.Body.Close()
-		}
-	}
-	basic := "Basic " + base64.StdEncoding.EncodeToString([]byte("x-access-token:"+marked))
-	if len(got) != 2 || got[0] != basic || got[1] != basic {
-		t.Fatalf("sent: %q", got)
-	}
-	if w := why(); w == "" || strings.Contains(w, marked) {
-		t.Fatalf("another host: why %q", w)
-	}
-	n, _ := SecretOf("gh")
-	v, _ := credentials.NewValue([]byte("ghp_ANOTHERsecretVALUE0123456789abcdefXY"))
-	if _, err := f.Set(n, v, credentials.Write{Expect: credentials.Expect{Any: true}}); err != nil {
-		t.Fatal(err)
-	}
-	// The handle is refused before it is made: nothing can leave.
-	var ref *Refused
-	if _, _, err := e.GitClient(rec); !errors.As(err, &ref) || !ref.NotSent || !strings.Contains(ref.Why, credentials.NotBound) {
-		t.Fatalf("a secret set again: %v", err)
 	}
 }
 

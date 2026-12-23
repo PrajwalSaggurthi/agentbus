@@ -356,11 +356,11 @@ func TestIntegrationPackage(t *testing.T) {
 		strings.Join(pr[1].Match, ",") != "agent/*" || strings.Join(pr[2].Match, ",") != "main" || in.MCP.Tools["update_pull_request"] != "" {
 		t.Fatalf("checks %+v, tools %v", pr, in.MCP.Tools)
 	}
-	// git is the git form, served from control's mirror; the package has
-	// no http form.
+	// git is the git form, which names no branch: what a push may do is
+	// GitHub's to say. The package has no http form.
 	if in.Name != "github" || in.MCP.Endpoint != "http://127.0.0.1:9/mcp" || in.HTTP != nil || in.Git == nil || in.Git.Endpoint != "https://github.com" ||
 		in.MCP.Tools["create_pull_request"] != "tool:send" || in.MCP.Tools["get_job_logs"] != "tool:read" ||
-		in.MCP.Tools["merge_pull_request"] != "" || in.MCP.Tools["push_files"] != "" || in.MCP.Tools["create_branch"] != "" || in.Git.User != "x-access-token" || strings.Join(in.Git.Push, ",") != "refs/heads/agent/*" {
+		in.MCP.Tools["merge_pull_request"] != "" || in.MCP.Tools["push_files"] != "" || in.MCP.Tools["create_branch"] != "" || in.Git.User != "x-access-token" {
 		t.Fatalf("filled %+v %+v %+v", in, in.MCP, in.Git)
 	}
 	if _, r := FillIntegration(p, raw(map[string]string{"mcp_endpoint": "http://evil.example/mcp", "repo": "o/r"})); r == nil || r.Field != "spec.mcp.endpoint" {
@@ -373,7 +373,7 @@ func TestIntegrationPackage(t *testing.T) {
 		{"a credential header", "X-MCP-Tools:", "Authorization:", "spec.mcp.headers.Authorization"},
 		{"a header named as a secret", "X-MCP-Tools:", "X-Api-Key:", "spec.mcp.headers.X-Api-Key"},
 		{"a kind it does not know", "get_me: tool:read", "get_me: tool:admin", "spec.mcp.tools.get_me"},
-		{"a tag pattern", "- refs/heads/agent/*", "- refs/tags/*", "spec.git.push[0]"},
+		{"a branch list, which no git form has", "    user: x-access-token\n", "    user: x-access-token\n    push: [refs/heads/agent/*]\n", "spec"},
 		{"a user it does not take", "user: x-access-token", "user: a:b", "spec.git.user"},
 		{"an unused input", "endpoint: $inputs.git_endpoint", "endpoint: https://github.com", "inputs.properties.git_endpoint"},
 		{"a field no integration has", "  title: GitHub\n", "  title: GitHub\n  agents: [builder]\n", "spec"},

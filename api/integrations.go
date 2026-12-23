@@ -7,11 +7,9 @@ package api
 //
 // Its MCP tools are served as <integration>_<tool> beside AgentBus's own
 // (run kind integration). Its HTTP form, a request/response API, is passed
-// through at /api/v0/integrations/{id}/http/{path}. Its git form is served
-// at /api/v0/integrations/{id}/git/{path} from control's mirror of the
-// repository (package gitmirror): the one adapter, for every git host,
-// since git moves streamed packs, not requests and answers. No other
-// integration gets an adapter of its own.
+// through at /api/v0/integrations/{id}/http/{path}. Its git form is passed
+// through at /api/v0/integrations/{id}/git/{path}, streamed and unread
+// (integrationgit.go). No integration gets an adapter of its own.
 //
 // Who may call them: policy only; the integration holds no list of agents.
 // STOPGAP until policy on keys lands: the turn's rules by tool name decide,
@@ -27,7 +25,6 @@ package api
 // time and size, never a header, an input or an answer.
 
 import (
-	"context"
 	"encoding/json"
 	"errors"
 	"net/http"
@@ -38,7 +35,6 @@ import (
 	"github.com/staysup/agentbus/credentials"
 	"github.com/staysup/agentbus/event"
 	"github.com/staysup/agentbus/gateway"
-	"github.com/staysup/agentbus/gitmirror"
 	"github.com/staysup/agentbus/integration"
 	"github.com/staysup/agentbus/jobs"
 	"github.com/staysup/agentbus/packages"
@@ -57,7 +53,7 @@ type IntegrationList struct {
 // IntegrationView is one integration as the API shows it.
 type IntegrationView struct {
 	integration.Record
-	Remote   string   `json:"remote,omitempty" doc:"With a git form: the path its repositories are served at, such as /api/v0/integrations/github/git/. A turn joins it to control's address in its environment, $AGENTBUS_URL, which its runner handed it: never plain http to a host off the runner's machine. A git remote is $AGENTBUS_URL<remote><owner>/<repo>.git, sent with the turn's own token ($AGENTBUS_TOKEN) as a bearer token. A turn talks to control's mirror of the repository, never to the service."`
+	Remote   string   `json:"remote,omitempty" doc:"With a git form: the path its repositories are served at, such as /api/v0/integrations/github/git/. A turn joins it to control's address in its environment, $AGENTBUS_URL, which its runner handed it: never plain http to a host off the runner's machine. A git remote is $AGENTBUS_URL<remote><owner>/<repo>.git, sent with the turn's own token ($AGENTBUS_TOKEN) as a bearer token. Control passes git's bytes on to the service, with the integration's secret added."`
 	Unlisted []string `json:"unlisted,omitempty" doc:"On the add's answer: the tools the package names that the server did not list when the integration was added. They are not served."`
 	Refused  []string `json:"refused,omitempty" doc:"On the add's answer: the tools the server listed with a description or input schema that holds a credential AgentBus knows, such as the integration's own secret. They are not kept and not served: a schema with a part hidden would no longer say what the tool takes, and a server that hands out the secret in its tools is not trusted with them."`
 }
@@ -83,7 +79,7 @@ const (
 	// nothing a key does not allow; found in review: a Direct turn could
 	// point the secret at another host).
 	integrationTurnRefused = "a turn's token, or a key a turn made, never adds, changes or removes an integration; a person does, with an API key of their own"
-	integrationDoc         = "An integration is another service an agent reaches through AgentBus's tools edge on control: its MCP server's tools, served as <integration>_<tool> beside AgentBus's own, and optionally paths passed through as they are, such as git's own smart HTTP. " +
+	integrationDoc         = "An integration is another service an agent reaches through AgentBus's tools edge on control: its MCP server's tools, served as <integration>_<tool> beside AgentBus's own, and optionally paths of an HTTP API, and its git repositories for git itself, passed through as they are. " +
 		"Control adds the integration's secret, integration/<name> in its secret store (PUT /api/v0/secrets/integration/<name>), to each call; no turn, event, log or file ever holds it. " +
 		"Who may call each tool is the rules', by its name (allow, ask and forbid in the settings, such as tool:github_create_pull_request), never the integration's: it holds no list of agents. A turn lists only the tools its rules allow; a call is decided as any tool's: allow runs, ask is held for a person, forbid is refused. " +
 		"Each call is recorded as integration.requested before it leaves and integration.completed once answered: names, kind, secret name, status, time and size. "
@@ -103,7 +99,7 @@ var (
 			at: atNothing, idDoc: "An integration's name, such as github. Another shape gets 404.",
 			tag:     "Settings",
 			summary: "Read an integration",
-			doc:     "One integration, with remote: the path its http form's paths are passed through, which a turn joins to $AGENTBUS_URL. No body is read.",
+			doc:     "One integration, with remote, when it has a git form: the path its git repositories are served at, which a turn joins to $AGENTBUS_URL. No body is read.",
 			replies: []reply{ok(200, IntegrationView{}, "The integration."), badRequest, integrationMissing},
 			serve:   (*API).getIntegration},
 		{method: "POST", path: "/api/v0/integrations", op: "addIntegration", level: policy.Permissions, action: run.ActAdmin,
@@ -137,20 +133,6 @@ var (
 		fail(http.StatusForbidden, "The rules refuse the path, a person refused it, or the token may not call it."),
 		fail(http.StatusNotFound, "No such integration, or it passes no such path."),
 		fail(http.StatusBadGateway, "The secret is not set, or the service could not be reached; error says which.")}
-	// integrationGitDoc says what the git form serves, for its two routes.
-	integrationGitDoc = "A git remote: the integration's repository <owner>/<repo>.git, served to the turn by control from its mirror of it, never passed through. $AGENTBUS_URL<remote><owner>/<repo>.git, where GET /api/v0/integrations/{id} names remote, a path; send the turn's own token as a bearer token (git: http.extraHeader). Only git's smart HTTP is served: info/refs?service=git-upload-pack or git-receive-pack, git-upload-pack and git-receive-pack. " +
-		"The refs list first brings the mirror up to the service, as a git client with the integration's secret; everything the turn reads is git's protocol written by AgentBus from the mirror, so nothing of the service's own (its headers, its messages, its report) reaches the turn. The repository's content is its own data: a token committed into it is not hidden. " +
-		"The refs list, a clone and a fetch are decided by the rules as <integration>_git_read, a push as <integration>_git_push: allow runs it, ask holds it for a person, forbid refuses it. " +
-		"A push is received apart from the mirror, and updates one branch, one of those the git form names, as a fast-forward of the branch read from the mirror, and deletes none; then the rules decide, with the repository and the update (<ref> <old>..<new>) as its arguments. Only then, with the checks made again, does control push it to the service from the old tip approved: if the service's branch is no longer there, nothing moves. The push ends accepted (the service's answer took it; the mirror then fetches the branch from the service), rejected (nothing moved) or unknown (it was sent and no answer said it was taken, or the answer contradicts itself: a refusal that go-git reads as taken), by that answer alone. The mirror is written only by fetching from the service: nothing a push brings enters it. A refusal or a failure is git's own report with fixed words, so git shows why; no error text of the service's or of AgentBus's git server reaches the turn. " +
-		"A mirror is made by the first refs list the service answers, and removed when the service answers that the repository is gone or the secret cannot read it; an integration keeps at most 32. At most four mirror operations run at once on control; more wait. At most 8 pushes of an integration wait for the rules' decision at once; one more is refused. " +
-		"Recorded as integration.requested and integration.completed, a push that the service did not take with its outcome in fixed words. The body is at most 256 MiB, gzip unpacked too."
-	integrationGitReplies = []reply{{status: 200, doc: "git's smart HTTP, written from the mirror.", raw: true}, badRequest,
-		fail(http.StatusForbidden, "The rules refuse the call, a person refused it, or the token may not call it."),
-		fail(http.StatusNotFound, "No such integration, it has no git form, the path is not git's smart HTTP on <owner>/<repo>.git, or the service refused the token (401) or the request (403), or has no such repository the token can read; the body says which."),
-		fail(http.StatusConflict, "A fetch or a push before the repository's refs were read, or the integration was removed while its first fetch ran."),
-		fail(http.StatusInsufficientStorage, "The integration keeps mirrors of as many repositories as AgentBus keeps (32)."),
-		fail(http.StatusServiceUnavailable, "The request ended while it waited for a place among the mirror operations running at once."),
-		fail(http.StatusBadGateway, "The secret cannot be used, the service could not be reached, or what it answered could not be read or kept; the body says which.")}
 	integrationHTTPRoutes = []route{
 		{method: "GET", path: "/api/v0/integrations/{id}/http/{path}", op: "integrationGet", level: policy.Read, perCall: true, action: run.ActRun,
 			at: atBody, toolsSwitch: true, idDoc: "An integration's name, such as github. Another shape gets 404.",
@@ -382,14 +364,6 @@ func (a *API) removeIntegration(w http.ResponseWriter, r *http.Request, id strin
 		a.toolsMu.Lock()
 		defer a.toolsMu.Unlock()
 		return a.cfg.Integrations.Remove(id, func(list []integration.Record) error {
-			// Its mirrors go first: what control fetched with the secret
-			// goes with it. A mirror that cannot be removed keeps the
-			// integration and its secret.
-			if a.cfg.Mirrors != nil {
-				if err := a.cfg.Mirrors.Forget(id); err != nil {
-					return err
-				}
-			}
 			// The secret goes with it: the next add, wherever it points,
 			// needs the secret set again (review P1, 2026-12-21). A failed
 			// removal undoes the integration's.
@@ -638,6 +612,10 @@ type integrationCall struct {
 	id    string
 	start time.Time
 	by    *event.By
+	// repo and sent are a git form's: the repository, and the bytes of the
+	// turn's request that went up.
+	repo string
+	sent int64
 }
 
 func (a *API) newIntegrationCall(r *http.Request, c *caller, rec integration.Record, name, kind string) *integrationCall {
@@ -648,7 +626,7 @@ func (ic *integrationCall) event(kind event.Kind) event.Event {
 	// By is the resolved caller: the key's person, or the turn's agent
 	// (review P2, 2026-12-21: a key's call recorded no by).
 	return event.Event{ID: newEventID(), Kind: kind, Time: ic.a.cfg.Now().UTC(), Session: ic.g.Session, Turn: ic.g.Turn,
-		Integration: ic.rec.Name, ToolName: ic.name, ToolID: ic.id, IntegrationKind: ic.kind, Secret: ic.rec.Secret, By: ic.by}
+		Integration: ic.rec.Name, ToolName: ic.name, ToolID: ic.id, IntegrationKind: ic.kind, Secret: ic.rec.Secret, By: ic.by, Repository: ic.repo, IntegrationSent: ic.sent}
 }
 
 // requested records integration.requested, if the turn's token is live:
@@ -678,7 +656,7 @@ func (ic *integrationCall) completed(status int, bytes int64, why string) {
 		ic.a.cfg.Logf("store.error what=%s", e.Kind)
 	}
 	if ic.a.cfg.Logf != nil {
-		ic.a.cfg.Logf("integration.completed name=%s tool=%s status=%d bytes=%d turn=%s", ic.rec.Name, ic.name, status, bytes, ic.g.Turn)
+		ic.a.cfg.Logf("integration.completed name=%s tool=%s status=%d sent=%d bytes=%d turn=%s", ic.rec.Name, ic.name, status, ic.sent, bytes, ic.g.Turn)
 	}
 }
 
@@ -806,134 +784,6 @@ func (a *API) integrationHTTP(w http.ResponseWriter, r *http.Request, id string)
 	default:
 		ic.completed(sent.Status, sent.Bytes, "the call through the integration failed")
 	}
-}
-
-// integrationGit serves one request of a turn's git from control's mirror
-// of an integration's repository (gitmirror): GET and POST
-// /api/v0/integrations/{id}/git/{path}. A read is decided by the rules as
-// <integration>_git_read before it runs. A push is refused at once when
-// the rules forbid <integration>_git_push; else the mirror reads it and
-// checks the git form's branches and the fast-forward, then the rules
-// decide on the update itself (an approval shows it), and only then is it
-// recorded and sent to the service.
-func (a *API) integrationGit(w http.ResponseWriter, r *http.Request, id string) {
-	if a.cfg.Integrations == nil || a.cfg.Mirrors == nil {
-		writeError(w, http.StatusNotFound, noIntegrations)
-		return
-	}
-	rec, ok := a.cfg.Integrations.Get(id)
-	if !ok || rec.Git == nil {
-		writeError(w, http.StatusNotFound, noIntegration)
-		return
-	}
-	rt, ok := gitmirror.RouteOf(r.Method, r.PathValue("path"), r.URL.RawQuery)
-	if !ok {
-		writeError(w, http.StatusNotFound, "the integration "+rec.Name+" serves git's smart HTTP on <owner>/<repo>.git only")
-		return
-	}
-	c := callerOf(r)
-	repo := strings.TrimSuffix(rt.Repo, ".git")
-	part, kind := integration.GitRead, integration.KindRead
-	if rt.Push && !rt.Advertise {
-		part, kind = integration.GitPush, integration.KindSend
-	}
-	name := integration.ToolName(rec.Name, part)
-	gate := func() bool {
-		ok, res := a.gateIntegration(r, c, name, map[string]any{"repository": repo})
-		if !ok {
-			status := res.status
-			if status == 0 {
-				status = http.StatusForbidden
-			}
-			writeError(w, status, toolText(res))
-		}
-		return ok
-	}
-	switch {
-	case part == integration.GitRead:
-		if !gate() {
-			return
-		}
-	case a.integrationForbids(c, name):
-		gate() // records the refusal and answers it
-		return
-	}
-	client, why, err := a.edge().GitClient(rec)
-	var ref *integration.Refused
-	if errors.As(err, &ref) {
-		ic := a.newIntegrationCall(r, c, rec, name, kind)
-		if ic.requested() == nil {
-			ic.completed(0, 0, ref.Why)
-		}
-		writeError(w, http.StatusBadGateway, ref.Why)
-		return
-	}
-	remote := gitmirror.Remote{Key: rec.Name + "/" + rt.Repo, URL: rec.Git.Endpoint + "/" + rt.Repo, Client: client}
-	var ic *integrationCall
-	rules := gitmirror.Rules{Branches: rec.Git.Push}
-	if part == integration.GitRead {
-		ic = a.newIntegrationCall(r, c, rec, name, kind)
-		if err := ic.requested(); err != nil {
-			if writeRevoked(w, err) {
-				return
-			}
-			writeError(w, http.StatusInternalServerError, "the call could not be recorded, so it did not leave")
-			return
-		}
-	} else {
-		rules.Decide = func(ctx context.Context, u gitmirror.Update) error {
-			args := map[string]any{"repository": repo, "updates": []any{u.String()}}
-			if ok, res := a.gateIntegration(r, c, name, args); !ok {
-				return errors.New(strings.Join(strings.Fields(toolText(res)), " "))
-			}
-			ic = a.newIntegrationCall(r, c, rec, name, kind)
-			if err := ic.requested(); err != nil {
-				ic = nil
-				return errors.New("the push could not be recorded, so it did not leave")
-			}
-			return nil
-		}
-	}
-	out := a.cfg.Mirrors.Serve(w, r, remote, rt, rules)
-	whyNot := out.Why
-	if w := why(); w != "" && whyNot != "" {
-		// The credential handle's own refusal, in its fixed words; a push's
-		// outcome (accepted, rejected, unknown) stays first.
-		if out.Push != "" {
-			whyNot += ": " + w
-		} else {
-			whyNot = w
-		}
-	}
-	if ic == nil && out.Update != nil && !out.Decided {
-		// Refused at the edge, before the rules were asked: recorded as a
-		// call refused at the edge, as an MCP tool's checks are.
-		ic = a.newIntegrationCall(r, c, rec, name, kind)
-		if ic.requested() != nil {
-			return
-		}
-		ic.completed(0, 0, whyNot)
-		return
-	}
-	if ic != nil {
-		ic.completed(out.Status, out.Bytes, whyNot)
-	}
-}
-
-// integrationForbids says the caller's rules refuse name outright, so a
-// push is refused before its pack is read. Ask and allow are decided on
-// the push itself.
-func (a *API) integrationForbids(c *caller, name string) bool {
-	act, err := a.integrationActorOf(c)
-	if err != nil {
-		return true // the gate answers why
-	}
-	if act.person {
-		return false
-	}
-	dec, _ := gateway.DecideTool(act.rules, name)
-	all, _ := gateway.DecideTool(act.rules, "tool:*")
-	return dec == gateway.Refuse || all == gateway.Refuse
 }
 
 // toolText is a tool result's text, for an HTTP answer.

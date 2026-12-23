@@ -3,16 +3,13 @@
 // the turn never holds. An integration is data: a name, the service's MCP
 // endpoint and the tools it offers there, each with its kind; optionally
 // an HTTP form, paths of a request/response API passed through as they are;
-// and optionally a git form, the service's repositories served to a turn
-// from control's mirror of them (package gitmirror). No code here names a
-// service: GitHub is a package (packages, kind integration) that fills this
-// record.
+// and optionally a git form, the service's repositories reached with git
+// itself (git.go). No code here names a service: GitHub is a package
+// (packages, kind integration) that fills this record.
 //
-// No integration gets an adapter of its own: each is the generic MCP or
-// HTTP pass-through. git is the one exception, because it moves data as
-// streamed packs, not as requests and answers; it is one adapter for every
-// git host (gitmirror), and a git host is configuration here: an endpoint,
-// a user name for its secret and the branches a push may update.
+// No integration gets an adapter of its own: each form is a pass-through,
+// git's too, and a git host is configuration here: an endpoint and a user
+// name for its secret. What a push may do there is the host's to say.
 //
 // Who may use an integration's tools is the policy's to say, never the
 // integration's: it holds no list of agents. Until policy on keys lands, the
@@ -82,7 +79,7 @@ type Record struct {
 	SecretVersion string    `json:"secret_version,omitempty" doc:"The version of the secret this integration is bound to: the one kept when it was added, or set since while it was kept. A call takes that version only: one started before the secret changed is refused at the edge, and nothing is sent; call again."`
 	MCP           *MCP      `json:"mcp,omitempty" doc:"The service's MCP server, and the tools offered from it."`
 	HTTP          *HTTP     `json:"http,omitempty" doc:"Paths of a request/response API passed through as they are. Never git's smart HTTP: that is the git form."`
-	Git           *Git      `json:"git,omitempty" doc:"The service's git repositories, served to a turn from control's mirror of them: control fetches and pushes with the secret, and a turn talks only to the mirror."`
+	Git           *Git      `json:"git,omitempty" doc:"The service's git repositories: a turn's git reaches them through control, which adds the secret and passes the bytes on. What a push may do is the service's to say, by its own rules and the token's rights."`
 	From          *From     `json:"from,omitempty" doc:"The package it was made from: its name and version."`
 	Added         time.Time `json:"added" doc:"When it was added."`
 }
@@ -129,17 +126,17 @@ type HTTPPath struct {
 	Kind   string `json:"kind" doc:"What it does: tool:read, tool:send or tool:delete."`
 }
 
-// Git is an integration's git form: the service's repositories, mirrored
-// by control (package gitmirror). A turn reads them as <name>_git_read and
+// Git is an integration's git form: the service's repositories, reached with
+// git itself through the edge. A turn reads them as <name>_git_read and
 // pushes as <name>_git_push.
 type Git struct {
-	Endpoint string   `json:"endpoint" doc:"Where the service serves git's smart HTTP: https, or http on loopback, such as https://github.com. A repository is <endpoint>/<owner>/<repo>.git."`
-	User     string   `json:"user" doc:"The user name the secret goes with, as Basic, such as x-access-token."`
-	Push     []string `json:"push" doc:"The branches a push may update, as patterns such as refs/heads/agent/*. Any other ref, a tag, a delete and a move that is not a fast-forward are refused at the edge, before the service is asked."`
+	Endpoint string `json:"endpoint" doc:"Where the service serves git's smart HTTP: https, or http on loopback, such as https://github.com. A repository is <endpoint>/<owner>/<repo>.git."`
+	User     string `json:"user" doc:"The user name the secret goes with, as Basic, such as x-access-token."`
 }
 
 // The names a git form's calls are decided by: <integration>_git_read for
-// the refs list, a clone and a fetch, <integration>_git_push for a push.
+// a clone, a fetch and the refs list git reads before either and before a
+// push, <integration>_git_push for a push.
 const (
 	GitRead = "git_read"
 	GitPush = "git_push"
@@ -147,9 +144,8 @@ const (
 
 // GitInput is a git form as a create sends it.
 type GitInput struct {
-	Endpoint string   `json:"endpoint" doc:"Where the service serves git's smart HTTP, such as https://github.com."`
-	User     string   `json:"user" doc:"The user name the secret goes with, as Basic, such as x-access-token."`
-	Push     []string `json:"push" doc:"The branches a push may update, such as refs/heads/agent/*."`
+	Endpoint string `json:"endpoint" doc:"Where the service serves git's smart HTTP, such as https://github.com."`
+	User     string `json:"user" doc:"The user name the secret goes with, as Basic, such as x-access-token."`
 }
 
 // From is the package an integration was made from.
@@ -165,7 +161,7 @@ type Input struct {
 	Title string     `json:"title,omitempty" doc:"What a person calls it."`
 	MCP   *MCPInput  `json:"mcp,omitempty" doc:"The service's MCP server and its tools."`
 	HTTP  *HTTPInput `json:"http,omitempty" doc:"Paths of a request/response API passed through as they are."`
-	Git   *GitInput  `json:"git,omitempty" doc:"The service's git repositories, mirrored by control."`
+	Git   *GitInput  `json:"git,omitempty" doc:"The service's git repositories, reached with git itself."`
 }
 
 // MCPInput is an MCP form as a create sends it.
@@ -365,24 +361,12 @@ func Check(in Input) (Record, error) {
 		if !userShape.MatchString(g.User) {
 			return Record{}, bad("git.user", "a user name of letters, digits, . _ and -, such as x-access-token")
 		}
-		if len(g.Push) == 0 || len(g.Push) > MaxChecks {
-			return Record{}, bad("git.push", "list 1 to "+strconv.Itoa(MaxChecks)+" branches a push may update, such as refs/heads/agent/*")
-		}
-		for j, ref := range g.Push {
-			f := "git.push[" + strconv.Itoa(j) + "]"
-			if !strings.HasPrefix(ref, "refs/heads/") || len(ref) <= len("refs/heads/") {
-				return Record{}, bad(f, "names branches, such as refs/heads/agent/*")
-			}
-			if _, err := path.Match(ref, "refs/heads/x"); err != nil {
-				return Record{}, bad(f, "is not a pattern this edge reads")
-			}
-		}
 		for _, part := range []string{GitRead, GitPush} {
 			if f, dup := names[part]; dup {
 				return Record{}, bad(f, "is also the git form's name, "+ToolName(in.Name, part)+"; each name is one thing")
 			}
 		}
-		rec.Git = &Git{Endpoint: strings.TrimSuffix(g.Endpoint, "/"), User: g.User, Push: g.Push}
+		rec.Git = &Git{Endpoint: strings.TrimSuffix(g.Endpoint, "/"), User: g.User}
 	}
 	return rec, nil
 }

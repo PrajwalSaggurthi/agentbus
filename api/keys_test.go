@@ -1779,17 +1779,21 @@ func TestEveryWriteRouteRefusesRevokedKeyAtHandlerEntry(t *testing.T) {
 		t.Fatal(err)
 	}
 	e.api.cfg.Integrations = ints
-	e.api.cfg.Mirrors = testMirrors(t)
 	// The stand-in service answers every call ok; the edge's Sender trusts
 	// its certificate only.
-	service := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) { io.WriteString(w, "ok") }))
+	service := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if strings.HasSuffix(r.URL.Path, "/git-upload-pack") {
+			w.Header().Set("Content-Type", "application/x-git-upload-pack-result")
+		}
+		io.WriteString(w, "ok")
+	}))
 	t.Cleanup(service.Close)
 	e.api.cfg.IntegrationVia = credentials.NewSender(credentials.SenderOptions{
 		RootsPEM: pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: service.Certificate().Raw})})
 	for _, n := range []string{"seeddel", "routes"} {
 		rec, err := integration.Check(integration.Input{Name: n, HTTP: &integration.HTTPInput{Endpoint: service.URL, Auth: "bearer",
 			Paths: []integration.HTTPPath{{Name: "set_label", Method: "POST", Match: "repos/*/*/labels", Kind: integration.KindSend}}},
-			Git: &integration.GitInput{Endpoint: service.URL, User: "x-access-token", Push: []string{"refs/heads/agent/*"}}})
+			Git: &integration.GitInput{Endpoint: service.URL, User: "x-access-token"}})
 		if err != nil {
 			t.Fatal(err)
 		}

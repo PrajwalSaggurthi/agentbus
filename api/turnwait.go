@@ -82,9 +82,9 @@ func turnSettled(state string) bool {
 type turnWaits struct {
 	mu   sync.Mutex
 	open map[string]map[*turnWait]struct{}
-	n    int
+	n    int            // the reads that wait: open less those that follow a turn
 	by   map[waiter]int // how many each key has open
-	// quiet ends the listener. Nil while no one waits.
+	// quiet ends the listener. Nil while no one waits or follows.
 	quiet context.CancelFunc
 	// stopping: the service stops, so no read waits any more.
 	stopping bool
@@ -97,7 +97,7 @@ type waiter struct{ key, turn string }
 // turnWait is one wait. wake is signalled when it should read its turn again.
 type turnWait struct {
 	wake  chan struct{}
-	until time.Time
+	until time.Time // zero: until it leaves (followTurn)
 }
 
 func (t *turnWait) signal() {
@@ -121,36 +121,70 @@ func (a *API) enterWait(who waiter, id string, until time.Time) (t *turnWait, le
 		return nil, nil, tooManyWaits
 	}
 	t = &turnWait{wake: make(chan struct{}, 1), until: until}
-	if ws.open == nil {
-		ws.open, ws.by = map[string]map[*turnWait]struct{}{}, map[waiter]int{}
+	a.listen(id, t)
+	if ws.by == nil {
+		ws.by = map[waiter]int{}
 	}
-	if ws.open[id] == nil {
-		ws.open[id] = map[*turnWait]struct{}{}
-	}
-	ws.open[id][t] = struct{}{}
 	ws.by[who]++
-	if ws.n++; ws.n == 1 {
+	ws.n++
+	return t, func() {
+		ws.mu.Lock()
+		defer ws.mu.Unlock()
+		ws.unlisten(id, t)
+		if ws.by[who]--; ws.by[who] == 0 {
+			delete(ws.by, who)
+		}
+		ws.n--
+	}, ""
+}
+
+// followTurn enters a request that works for turn id and ends with it, such
+// as its git's: wake is signalled when the turn may have ended. It waits for
+// no answer, so it takes none of the places reads wait in.
+func (a *API) followTurn(id string) (t *turnWait, leave func()) {
+	ws := &a.turnWaits
+	ws.mu.Lock()
+	defer ws.mu.Unlock()
+	t = &turnWait{wake: make(chan struct{}, 1)}
+	a.listen(id, t)
+	return t, func() {
+		ws.mu.Lock()
+		defer ws.mu.Unlock()
+		ws.unlisten(id, t)
+	}
+}
+
+// listen enters t on turn id, and starts the listener if it is the first.
+// The caller holds turnWaits.mu.
+func (a *API) listen(id string, t *turnWait) {
+	ws := &a.turnWaits
+	if ws.open == nil {
+		ws.open = map[string]map[*turnWait]struct{}{}
+	}
+	if len(ws.open) == 0 {
 		ctx, cancel := context.WithCancel(context.Background())
 		ws.quiet = cancel
 		// Listening before the position is read: every later write signals.
 		signals := a.cfg.Store.Wait(ctx)
 		go a.hearTurns(signals, a.cfg.Store.Last())
 	}
-	return t, func() {
-		ws.mu.Lock()
-		defer ws.mu.Unlock()
-		delete(ws.open[id], t)
-		if len(ws.open[id]) == 0 {
-			delete(ws.open, id)
-		}
-		if ws.by[who]--; ws.by[who] == 0 {
-			delete(ws.by, who)
-		}
-		if ws.n--; ws.n == 0 {
-			ws.quiet()
-			ws.quiet = nil
-		}
-	}, ""
+	if ws.open[id] == nil {
+		ws.open[id] = map[*turnWait]struct{}{}
+	}
+	ws.open[id][t] = struct{}{}
+}
+
+// unlisten takes t off turn id, and ends the listener if it was the last.
+// The caller holds mu.
+func (ws *turnWaits) unlisten(id string, t *turnWait) {
+	delete(ws.open[id], t)
+	if len(ws.open[id]) == 0 {
+		delete(ws.open, id)
+	}
+	if len(ws.open) == 0 {
+		ws.quiet()
+		ws.quiet = nil
+	}
 }
 
 // hearTurns follows the event log from after, until signals closes: it wakes
@@ -179,7 +213,7 @@ func (ws *turnWaits) tell(moved []string, now time.Time) {
 	}
 	for _, waits := range ws.open {
 		for t := range waits {
-			if !now.Before(t.until) {
+			if !t.until.IsZero() && !now.Before(t.until) {
 				t.signal()
 			}
 		}

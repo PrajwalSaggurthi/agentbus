@@ -540,7 +540,7 @@ func TestOneEndpointStartsEveryTurn(t *testing.T) {
 	// /api/v0/integrations/{id}/http/{path} (0.7.2): integrations added,
 	// read and removed, and a path passed through one, which start no turn.
 	// 103 with GET and POST /api/v0/integrations/{id}/git/{path} (0.7.2):
-	// a git repository served from control's mirror, which starts no turn.
+	// git passed on to an integration's service, which starts no turn.
 	if len(ops) != 103 {
 		t.Errorf("%d endpoints, want 103: %v", len(ops), ops)
 	}

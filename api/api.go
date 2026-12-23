@@ -22,10 +22,12 @@ import (
 	"fmt"
 	"github.com/staysup/agentbus/agents"
 	"github.com/staysup/agentbus/blobs"
+	"github.com/staysup/agentbus/clock"
 	"github.com/staysup/agentbus/credentials"
 	"github.com/staysup/agentbus/event"
 	"github.com/staysup/agentbus/ids"
 	"io"
+	"math"
 	"net/http"
 	"regexp"
 	"slices"
@@ -35,7 +37,6 @@ import (
 	"sync/atomic"
 	"time"
 
-	"github.com/staysup/agentbus/gitmirror"
 	"github.com/staysup/agentbus/integration"
 	"github.com/staysup/agentbus/jobs"
 	"github.com/staysup/agentbus/packages"
@@ -159,10 +160,6 @@ type Config struct {
 	// Integrations are the integrations control keeps (integrations.go).
 	// Nil: the integrations routes answer 404 and none is served.
 	Integrations *integration.Store
-	// Mirrors are the git adapter's mirrors of the integrations' git
-	// repositories, in the data folder (package gitmirror). Nil: no git
-	// form is served.
-	Mirrors *gitmirror.Mirrors
 	// IntegrationVia, when set, is the Sender that carries the
 	// integrations' keyed calls in place of the default one. Only a test
 	// sets it.
@@ -369,9 +366,9 @@ func bodyLimit(r *http.Request) int64 {
 		// Many small blobs, streamed to disk (package jobs).
 		return blobs.MaxPackBody
 	case isIntegrationGit(p):
-		// A push through an integration's git form: its pack, streamed
-		// into the mirror (gitmirror, which bounds it unpacked too).
-		return gitmirror.MaxRequest
+		// git's own body, streamed to the integration's service and never
+		// held (integration.Edge.Git): the service bounds it.
+		return math.MaxInt64
 	case isIntegrationHTTP(p):
 		// A pass-through's body, held whole (integration.Body).
 		return integration.MaxHTTPBody
@@ -381,6 +378,29 @@ func bodyLimit(r *http.Request) int64 {
 		return jobs.MaxBody
 	}
 	return MaxBody
+}
+
+// Two waits of setReadDeadline: none at all, and one already over.
+const (
+	noDeadline time.Duration = 0
+	passed     time.Duration = -time.Second
+)
+
+// setReadDeadline gives the request's body wait from now to arrive:
+// noDeadline for no limit, passed to end a read under way.
+func setReadDeadline(w http.ResponseWriter, wait time.Duration) {
+	var at time.Time
+	if wait != noDeadline {
+		at = clock.Now().Add(wait)
+	}
+	_ = http.NewResponseController(w).SetReadDeadline(at)
+}
+
+// unblock ends every read and write of the request's connection that waits,
+// for good: the connection is not used again.
+func unblock(w http.ResponseWriter) {
+	setReadDeadline(w, passed)
+	_ = http.NewResponseController(w).SetWriteDeadline(clock.Now().Add(passed))
 }
 
 // MaxFolder bounds a turn's folder, in bytes.
@@ -417,10 +437,10 @@ func (a *API) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	r.Body = http.MaxBytesReader(w, r.Body, bodyLimit(r))
 	if r.ContentLength != 0 {
 		wait := a.cfg.BodyTimeout
-		if (r.Method == http.MethodPut && strings.HasPrefix(r.URL.Path, jobs.BlobPath)) || r.URL.Path == jobs.PackPath || isIntegrationHTTP(r.URL.Path) || isIntegrationGit(r.URL.Path) {
+		if (r.Method == http.MethodPut && strings.HasPrefix(r.URL.Path, jobs.BlobPath)) || r.URL.Path == jobs.PackPath || isIntegrationHTTP(r.URL.Path) {
 			wait = BlobTimeout
 		}
-		_ = http.NewResponseController(w).SetReadDeadline(time.Now().Add(wait))
+		setReadDeadline(w, wait)
 	}
 	// The Host check stops DNS rebinding: a web page whose name the attacker
 	// points at 127.0.0.1 reaches a loopback service from the person's own

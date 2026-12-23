@@ -3,43 +3,28 @@
   own API key only: never a turn's token, nor a key a turn made. Control
   adds its secret (`integration/<name>`) to each call; no turn holds it,
   and removing the integration removes the secret. Set the secret before
-  you add one. Setting it again later is taken at once; a call already
-  under way then fails, and is made again.
+  you add one. Setting it again later is taken at once; a call that had not
+  left yet then fails, and is made again.
 - **GitHub through the edge**: the `github` package offers GitHub's reading
   tools and pull requests from `agent/*` branches of one repository onto
-  `main` (no merge, no edits to pull requests), and git's own push, to
-  `agent/*` branches only, as a fast-forward.
-- **git through control's mirror**: a turn's git never talks to GitHub.
-  Control keeps a mirror of each repository in its data folder
-  (`mirrors/`), fetches it from GitHub with the token, and serves the turn
-  from it. Nothing of GitHub's own reaches the turn: no header, no message,
-  no report, and no error text of AgentBus's git server either; every
-  error and report line is fixed words. The repository's own content is
-  the repository's data: a token committed into it reaches the turn like
-  any other file.
-- A push goes to GitHub only after the rules allow it (one `agent/*`
-  branch, a fast-forward), from the tip they approved: if the branch moved
-  at GitHub meanwhile, nothing moves. It is received apart from the mirror,
-  and the mirror is written only by fetching from GitHub: once GitHub took
-  a push, the mirror fetches the branch from it. No turn can fetch what a
-  push brought and GitHub never got. Each push is recorded as accepted,
-  rejected or unknown (sent, with no answer that says it was taken, or an
-  answer that contradicts itself: fetch to see), by GitHub's answer to the
-  push alone.
-- At most 8 pushes of one integration wait for a person at once; one more
-  is refused, saying so. A push that waits holds its pack on disk and no
-  memory of git's.
-- A mirror is made only once GitHub answers that the repository exists and
-  the token reads it, and goes when GitHub answers that it no longer can,
-  or when the integration is removed. One integration keeps at most 32.
-- **Memory, a known limit**: git through the mirror costs control memory,
-  and AgentBus cannot bound what git's library decodes for one operation. A
-  first clone of a repository of 108 MB and 20 000 commits peaked at 1.0 GB
-  (measured 2026-12-21). At most four mirror operations run at once, so plan
-  for about 4 GB on control for repositories of that size, more for larger
-  ones; more requests wait. A request body is at most 256 MiB.
-- Integrations stay a generic MCP or HTTP pass-through, never an adapter
-  per service. git is the one exception, because it moves streamed packs,
-  not requests and answers: one adapter for every git host, where GitHub
-  is only an endpoint and a secret. An HTTP form never passes git's smart
-  HTTP.
+  `main` (no merge, no edits to pull requests), and git's own clone, fetch
+  and push.
+- **What a push may do is GitHub's to say.** Its rulesets and the token's own
+  rights are what limit a push. AgentBus limits no branch and refuses no tag,
+  delete or forced push. Set the rulesets and choose the token's rights
+  before you add the integration, and check that the token cannot bypass
+  them.
+- **git is passed through.** A turn's git reaches the service through
+  control, which adds the token and passes git's bytes on as they come,
+  without reading them. A refused push shows the service's own reason. No
+  header of the service reaches the turn, and its error pages are replaced
+  by fixed words. No size or time limit, and a small fixed buffer of memory
+  for each request.
+- Your rules decide git by two names, `<name>_git_read` and
+  `<name>_git_push`: allow, ask or forbid. An ask shows the repository. A
+  push over 1 MiB asks twice, because git sends it as two requests.
+- Each git request is recorded with its turn, repository, status and the
+  bytes each way. A status of 200 on a push does not say the service took
+  it: only git's own answer says that.
+- Integrations stay a generic pass-through, never an adapter per service. An
+  HTTP form never passes git's smart HTTP: that is the git form.

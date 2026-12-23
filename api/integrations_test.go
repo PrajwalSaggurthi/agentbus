@@ -137,7 +137,6 @@ func integrationEnvWith(t *testing.T, timeout time.Duration, shape func(*setting
 		t.Fatal(err)
 	}
 	e.api.cfg.Integrations = ints
-	e.api.cfg.Mirrors = testMirrors(t)
 	secrets := &credentials.Files{Dir: filepath.Join(t.TempDir(), "secrets"), Record: RecordSecrets(e.store, nil)}
 	e.api.cfg.Secrets = secrets
 	setIntSecret(t, e)
@@ -157,7 +156,7 @@ func setIntSecret(t *testing.T, e *env) {
 
 func intBody(f *fakeService, host string) string {
 	return `{"name":"gh","mcp":{"endpoint":"` + host + `/mcp","tools":{"get_me":"tool:read"}},` +
-		`"git":{"endpoint":"` + host + `/git","user":"x-access-token","push":["refs/heads/agent/*"]}}`
+		`"git":{"endpoint":"` + host + `/git","user":"x-access-token"}}`
 }
 
 func intEvents(t *testing.T, e *env, kinds ...event.Kind) []event.Event {
@@ -320,7 +319,7 @@ func TestIntegrationKeyOfATurnHasNoMoreThanItsTurn(t *testing.T) {
 		t.Fatalf("a forbidden call with a turn's key: %v, %d calls", v, f.toolCalls)
 	}
 	// A forbidden push is refused before its pack is read: nothing reaches
-	// the mirror or the service.
+	// the service.
 	before := f.requests
 	if code, raw := with(t, e, made.Key, "POST", "/api/v0/integrations/gh/git/o/r.git/git-receive-pack", "0000"); code != http.StatusForbidden || f.gitCalls != 0 || f.requests != before {
 		t.Fatalf("a forbidden push with a turn's key: %d %s, %d git calls, %d requests", code, raw, f.gitCalls, f.requests)

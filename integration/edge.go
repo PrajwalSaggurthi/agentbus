@@ -1,18 +1,18 @@
 package integration
 
 // The edge: the one place a call leaves for an integration's service with
-// its secret. Every request is built here, by the MCP client's transport
-// or by the git adapter's client (gitmirror), never copied from a turn's:
-// the only headers on it are the integration's fixed ones, the transport's
-// own and the secret, which credentials.Header puts on a call to the
+// its secret. Every request is built in this package, never copied from a
+// turn's: the only headers on it are the integration's fixed ones, the
+// transport's own, the few a pass-through takes, each checked, and the
+// secret, which credentials.Header puts on a call to the
 // endpoint's host only. A redirect is never followed. Reply headers are
 // dropped: an MCP answer reaches the turn as the result's text, through
 // the redactor; a pass-through's answer gets only a Content-Type of a
 // fixed list and AgentBus's own Cache-Control, and its body passes the
 // redactor whole, and one it would change is not passed on; a non-2xx
 // answer reaches the turn as fixed words with its status, never the
-// service's body. Nothing of a git service's reaches a turn: the turn
-// talks to control's mirror (GitClient).
+// service's body. A git service's answer is the one passed on unread
+// (git.go), and only with git's own type.
 //
 // The MCP client is the official Go SDK (github.com/modelcontextprotocol/
 // go-sdk): each call is one short session, initialize then the call, so
@@ -36,8 +36,7 @@ import (
 )
 
 // Limits of one call: sizes only. MCP: one size limit. HTTP: a body and an
-// answer, each bounded. git: what one request of a turn's has the mirror
-// take from the service (a fetch of the whole repository, the first time).
+// answer, each bounded. git has none: its bodies are streamed, never held.
 //
 // No time limit of the edge's own: product code ends work on time only by
 // a limit from a handed-in clock (package clock's rule, 6af4f54), which the
@@ -48,7 +47,6 @@ const (
 	MaxMCPAnswer  = 4 << 20
 	MaxHTTPBody   = 256 << 20
 	MaxHTTPAnswer = 1 << 30
-	MaxGitAnswer  = 4 << 30
 )
 
 // Edge makes the calls. Secrets is control's store; Via, when set, is the
@@ -72,12 +70,12 @@ type Refused struct {
 	Why string
 	// NotSent: nothing left for the service.
 	NotSent bool
-	// Report, on a push refused at the edge: git's own answer that says
-	// why (Report), sent with 200 so git shows it.
-	Report []byte
 	// Status, on a pass-through answered but not passed on: the status the
 	// turn's answer takes, with Why as its words.
 	Status int
+	// Cut, on a git answer passed on in part: it ended before it was
+	// whole, so the turn's connection must end too, never as if it were.
+	Cut bool
 }
 
 func (e *Refused) Error() string { return e.Why }
@@ -164,22 +162,15 @@ func (e *Edge) Bind(rec Record) (Record, error) {
 }
 
 // errNotSent is the carrier's error for a request that never left: the
-// store refused its secret before the round trip. NotSent says so to the
-// git adapter (gitmirror.Remote.Client), whose push it makes rejected.
-var errNotSent error = notSentErr{}
-
-type notSentErr struct{}
-
-func (notSentErr) Error() string { return "integration: secret refused, nothing sent" }
-
-// NotSent says the request never left.
-func (notSentErr) NotSent() bool { return true }
+// store refused its secret before the round trip (carrier.why says why).
+var errNotSent = errors.New("integration: secret refused, nothing sent")
 
 // carrier is the round tripper of one call: each request gets the fixed
 // headers and the secret, on the endpoint's host only, and each answer is
 // counted and bounded.
 type carrier struct {
 	edge    *Edge
+	own     *credentials.Sender // the form's own Sender; nil: defaultVia
 	secret  credentials.Name
 	version string // the only version of secret it takes
 	host    string
@@ -202,6 +193,9 @@ type carrier struct {
 func (c *carrier) via() *credentials.Sender {
 	if c.edge.Via != nil {
 		return c.edge.Via
+	}
+	if c.own != nil {
+		return c.own
 	}
 	return defaultVia
 }
@@ -319,38 +313,6 @@ func (e *Edge) mcpCarrier(rec Record) (*carrier, error) {
 		return nil, &Refused{Why: "the integration's endpoint cannot be read", NotSent: true}
 	}
 	return &carrier{edge: e, secret: n, version: version, host: u.Host, headers: rec.MCP.Headers, limit: MaxMCPAnswer}, nil
-}
-
-// GitClient is the credential handle the git adapter (gitmirror) carries
-// every request to rec's git service with: the secret bound to rec, added
-// as Basic with the git form's user on the endpoint's host only, no
-// redirect followed, and what the service sends bounded (MaxGitAnswer).
-// The adapter never holds the secret. why says, once the requests are
-// done, why the handle refused one, in fixed words, or "".
-func (e *Edge) GitClient(rec Record) (client *http.Client, why func() string, err error) {
-	if rec.Git == nil {
-		return nil, nil, &Refused{Why: "the integration has no git form", NotSent: true}
-	}
-	n, version, err := e.secretFor(rec)
-	if err != nil {
-		return nil, nil, err
-	}
-	u, err := url.Parse(rec.Git.Endpoint)
-	if err != nil || u.Host == "" {
-		return nil, nil, &Refused{Why: "the integration's endpoint cannot be read", NotSent: true}
-	}
-	c := &carrier{edge: e, secret: n, version: version, host: u.Host, basic: rec.Git.User, limit: MaxGitAnswer}
-	return c.client(), func() string {
-		c.mu.Lock()
-		defer c.mu.Unlock()
-		switch {
-		case c.why != "":
-			return c.why
-		case c.bytes > c.limit:
-			return "the service sent more than AgentBus takes for one request (" + strconv.FormatInt(c.limit>>20, 10) + " MiB)"
-		}
-		return ""
-	}, nil
 }
 
 // session opens one MCP session with rec's server through c.
