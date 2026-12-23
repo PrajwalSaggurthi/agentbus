@@ -183,27 +183,28 @@ type upload struct {
 	end func() // ends a read of r that waits; nil: none can
 	n   atomic.Int64
 
-	mu      sync.Mutex
-	reading chan struct{} // the read under way, closed when it returns; nil: none
+	busy    sync.Mutex // held for each read, so stop can wait for one
+	mu      sync.Mutex // of what follows, held only to look or set
+	reading bool
 	closed  bool
 	cut     bool
 }
 
 func (u *upload) Read(p []byte) (int, error) {
-	done := make(chan struct{})
+	u.busy.Lock()
+	defer u.busy.Unlock()
 	u.mu.Lock()
 	if u.closed {
 		u.mu.Unlock()
 		return 0, io.ErrClosedPipe
 	}
-	u.reading = done
+	u.reading = true
 	u.mu.Unlock()
 	n, err := u.r.Read(p)
 	u.n.Add(int64(n))
 	u.mu.Lock()
 	defer u.mu.Unlock()
-	u.reading = nil
-	close(done)
+	u.reading = false
 	if err != nil && err != io.EOF && !u.closed {
 		u.cut = true
 	}
@@ -213,7 +214,7 @@ func (u *upload) Read(p []byte) (int, error) {
 func (u *upload) Close() error {
 	u.mu.Lock()
 	defer u.mu.Unlock()
-	if !u.closed && u.reading != nil && u.end != nil {
+	if !u.closed && u.reading && u.end != nil {
 		u.end()
 	}
 	u.closed = true
@@ -224,11 +225,9 @@ func (u *upload) Close() error {
 // returns.
 func (u *upload) stop() {
 	_ = u.Close()
-	u.mu.Lock()
-	reading := u.reading
-	u.mu.Unlock()
-	if reading != nil && u.end != nil {
-		<-reading
+	if u.end != nil {
+		u.busy.Lock() // a later read finds u closed
+		u.busy.Unlock()
 	}
 }
 
