@@ -10,8 +10,10 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -649,5 +651,91 @@ func TestGitOtherPathsAre404(t *testing.T) {
 	}
 	if f.count() != before {
 		t.Fatalf("%d requests left", f.count()-before)
+	}
+}
+
+// Requests whose service stays silent take one caller's places and no more:
+// the next is refused with words git shows, and nothing leaves for it.
+// Another caller's still go, and a place is free again once a request ends.
+func TestGitPlacesAreBounded(t *testing.T) {
+	e, f := gitEnv(t, func(*settings.Policy) {})
+	var silent atomic.Int64
+	quiet := make(chan struct{})
+	f.setGit(func(w http.ResponseWriter, r *http.Request) {
+		silent.Add(1)
+		select {
+		case <-quiet:
+		case <-r.Context().Done():
+		}
+		w.WriteHeader(http.StatusNotFound)
+	})
+	host := strings.TrimPrefix(e.srv.URL, "http://")
+	open := func(key string) net.Conn {
+		conn, err := net.Dial("tcp", host)
+		if err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() { conn.Close() })
+		io.WriteString(conn, "GET /api/v0/integrations/gh/git/o/r.git/info/refs?service=git-upload-pack HTTP/1.1\r\nHost: "+host+"\r\nAuthorization: Bearer "+key+"\r\n\r\n")
+		return conn
+	}
+	key, other := makeKeyAs(t, e, token, "one"), makeKeyAs(t, e, token, "two")
+	var conns []net.Conn
+	for range MaxGitCallsEach {
+		conns = append(conns, open(key.Key))
+	}
+	testwait.Until(t, "every place to be taken", func() bool { return silent.Load() == MaxGitCallsEach })
+	asked := len(gitCallEvents(t, e, event.IntegrationRequested, "gh_git_read"))
+	code, raw := with(t, e, key.Key, "GET", "/api/v0/integrations/gh/git/o/r.git/info/refs?service=git-upload-pack", "")
+	if code != http.StatusTooManyRequests || !strings.Contains(raw, tooManyOwnGit) {
+		t.Fatalf("one past the limit: %d %s", code, raw)
+	}
+	if n := len(gitCallEvents(t, e, event.IntegrationRequested, "gh_git_read")); n != asked || silent.Load() != MaxGitCallsEach {
+		t.Fatalf("the refused request left: %d recorded, %d at the service", n, silent.Load())
+	}
+	open(other.Key)
+	testwait.Until(t, "another caller's request to go", func() bool { return silent.Load() == MaxGitCallsEach+1 })
+	conns[0].Close()
+	testwait.Until(t, "the closed request to end", func() bool {
+		return len(gitCallEvents(t, e, event.IntegrationCompleted, "gh_git_read")) == 1
+	})
+	testwait.Until(t, "its place to be free", func() bool {
+		e.api.gitPlaces.mu.Lock()
+		defer e.api.gitPlaces.mu.Unlock()
+		return e.api.gitPlaces.n == MaxGitCallsEach
+	})
+	open(key.Key)
+	testwait.Until(t, "the free place to be taken", func() bool { return silent.Load() == MaxGitCallsEach+2 })
+	close(quiet)
+	testwait.Until(t, "every place to be given back", func() bool {
+		e.api.gitPlaces.mu.Lock()
+		defer e.api.gitPlaces.mu.Unlock()
+		return e.api.gitPlaces.n == 0 && len(e.api.gitPlaces.by) == 0
+	})
+}
+
+// All callers together have MaxGitCalls places; a turn's are its own, not
+// its key's.
+func TestGitPlacesOfAllCallers(t *testing.T) {
+	var g gitPlaces
+	turn := func(i int) *caller {
+		c := &caller{}
+		c.KeyID, c.Turn = "key_1", "t_"+strconv.Itoa(i)
+		return c
+	}
+	var frees []func()
+	for i := range MaxGitCalls {
+		free, full := g.enter(turn(i / MaxGitCallsEach))
+		if full != "" {
+			t.Fatalf("place %d: %s", i, full)
+		}
+		frees = append(frees, free)
+	}
+	if _, full := g.enter(turn(MaxGitCalls)); full != tooManyGit {
+		t.Fatalf("one past all places: %q", full)
+	}
+	frees[0]()
+	if _, full := g.enter(turn(MaxGitCalls)); full != "" {
+		t.Fatalf("after one ended: %s", full)
 	}
 }

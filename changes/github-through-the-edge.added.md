@@ -19,7 +19,8 @@
   without reading them. A refused push shows the service's own reason. No
   header of the service reaches the turn, and its error pages are replaced
   by fixed words. No size or time limit, and a small fixed buffer of memory
-  for each request.
+  for each request. A turn or a key has at most 16 git requests under way at
+  once, and all of them 128.
 - Your rules decide git by two names, `<name>_git_read` and
   `<name>_git_push`: allow, ask or forbid. An ask shows the repository. A
   push over 1 MiB asks twice, because git sends it as two requests.

@@ -20,6 +20,7 @@ import (
 	"regexp"
 	"strconv"
 	"strings"
+	"sync"
 	"sync/atomic"
 
 	"github.com/staysup/agentbus/credentials"
@@ -173,32 +174,68 @@ func gitRefusal(status int) *Refused {
 }
 
 // upload is the turn's body on its way up: what went, and whether it ended
-// before it was whole. Close waits for no read under way, unlike the
-// server's own body: net/http closes a request's body when the service
+// before it was whole. net/http closes a request's body when the service
 // answers early or the call is ended, while a slow turn may still be
-// sending.
+// sending: Close then ends the read under way (end), as a body's must, where
+// the server's own would wait for it.
 type upload struct {
-	r      io.Reader
-	n      atomic.Int64
-	cut    atomic.Bool
-	closed atomic.Bool
+	r   io.Reader
+	end func() // ends a read of r that waits; nil: none can
+	n   atomic.Int64
+
+	mu      sync.Mutex
+	reading chan struct{} // the read under way, closed when it returns; nil: none
+	closed  bool
+	cut     bool
 }
 
 func (u *upload) Read(p []byte) (int, error) {
-	if u.closed.Load() {
+	done := make(chan struct{})
+	u.mu.Lock()
+	if u.closed {
+		u.mu.Unlock()
 		return 0, io.ErrClosedPipe
 	}
+	u.reading = done
+	u.mu.Unlock()
 	n, err := u.r.Read(p)
 	u.n.Add(int64(n))
-	if err != nil && err != io.EOF {
-		u.cut.Store(true)
+	u.mu.Lock()
+	defer u.mu.Unlock()
+	u.reading = nil
+	close(done)
+	if err != nil && err != io.EOF && !u.closed {
+		u.cut = true
 	}
 	return n, err
 }
 
 func (u *upload) Close() error {
-	u.closed.Store(true)
+	u.mu.Lock()
+	defer u.mu.Unlock()
+	if !u.closed && u.reading != nil && u.end != nil {
+		u.end()
+	}
+	u.closed = true
 	return nil
+}
+
+// stop closes u and waits for a read under way: r is read no more once it
+// returns.
+func (u *upload) stop() {
+	_ = u.Close()
+	u.mu.Lock()
+	reading := u.reading
+	u.mu.Unlock()
+	if reading != nil && u.end != nil {
+		<-reading
+	}
+}
+
+func (u *upload) wasCut() bool {
+	u.mu.Lock()
+	defer u.mu.Unlock()
+	return u.cut
 }
 
 // Git passes one request of a turn's git to rec's service, with the secret,
@@ -206,9 +243,12 @@ func (u *upload) Close() error {
 // had begun and is not whole, so the caller ends the connection; without it
 // nothing was written, and the caller answers Status with Why.
 //
+// endRead ends a read of in's body that waits. Once Git returns, nothing of
+// it reads the body or writes to w.
+//
 // The secret is read once, as the request leaves, so a request under way
 // goes on when the secret changes or the integration is removed.
-func (e *Edge) Git(ctx context.Context, rec Record, rt GitRoute, in *http.Request, w http.ResponseWriter) (sent GitSent, err error) {
+func (e *Edge) Git(ctx context.Context, rec Record, rt GitRoute, in *http.Request, endRead func(), w http.ResponseWriter) (sent GitSent, err error) {
 	if rec.Git == nil {
 		return sent, &Refused{Why: "the integration has no git form", NotSent: true, Status: http.StatusNotFound}
 	}
@@ -238,19 +278,19 @@ func (e *Edge) Git(ctx context.Context, rec Record, rt GitRoute, in *http.Reques
 		return notSent("the call could not be made")
 	}
 	out.Header = headers
-	up := &upload{r: in.Body}
+	up := &upload{r: in.Body, end: endRead}
 	if !rt.Refs && in.ContentLength != 0 {
 		out.Body, out.ContentLength = up, in.ContentLength
 	}
 	defer func() {
-		up.Close() // nothing more of the turn's body is taken
+		up.stop() // nothing more of the turn's body is taken
 		sent.Up = up.n.Load()
 	}()
 	c := &carrier{edge: e, own: gitVia, secret: n, version: version, host: base.Host, basic: rec.Git.User}
 	resp, err := c.client().Do(out)
 	if err != nil {
 		r := c.refusal(ctx, err)
-		if up.cut.Load() && ctx.Err() == nil {
+		if up.wasCut() && ctx.Err() == nil {
 			r = &Refused{Why: gitUploadCut}
 		}
 		r.Status = http.StatusBadGateway

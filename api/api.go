@@ -216,6 +216,8 @@ type API struct {
 	keyUse keyUses
 	// keyReqs are each key's requests in flight, ended by its revoke.
 	keyReqs keyRequests
+	// gitPlaces are the git requests under way (integrationgit.go).
+	gitPlaces gitPlaces
 	// turnWaits are the reads waiting for a turn to end (turnwait.go).
 	turnWaits turnWaits
 

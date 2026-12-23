@@ -13,6 +13,7 @@ import (
 	"io"
 	"net/http"
 	"strings"
+	"sync"
 
 	"github.com/staysup/agentbus/gateway"
 	"github.com/staysup/agentbus/integration"
@@ -20,7 +21,7 @@ import (
 )
 
 const integrationGitDoc = "The integration's git repositories, for git itself: a git remote is $AGENTBUS_URL<remote><owner>/<repo>.git, where GET /api/v0/integrations/{id} names remote, a path. Send the turn's own token as a bearer token (git: http.extraHeader). It takes git's smart HTTP on <owner>/<repo>.git and nothing else: GET info/refs with service=git-upload-pack or service=git-receive-pack, POST git-upload-pack and POST git-receive-pack. " +
-	"Control passes each request on to the service with the integration's secret added, and the answer back, each as it comes: it never reads git's protocol, holds no repository, and bounds neither size nor time. " +
+	"Control passes each request on to the service with the integration's secret added, and the answer back, each as it comes: it never reads git's protocol, holds no repository, and bounds neither size nor time. At most 16 requests of one turn or key are under way at once, and 128 on the service: one more is 429, and nothing leaves. " +
 	"What a push may do is the service's to say, by its own rules (GitHub: rulesets) and the token's rights; AgentBus checks no branch, tag, delete or forced push. Set them before you add the integration. " +
 	"The rules decide each request before anything leaves and before its body is read: a clone, a fetch and a refs list as <integration>_git_read, a push as <integration>_git_push. Allow passes it, ask holds it for a person and shows the repository, forbid refuses it. The refs list git reads before a push changes nothing, so it is a read, and an ask on pushes asks at the push itself; where the rules forbid the push, its refs list is refused too, since git shows the words of a refused refs list and only the status of a refused push. git sends a push over its http.postBuffer (1 MiB) as two requests, an empty one first, so an ask holds each. " +
 	"Of the request only Content-Type, Accept, Content-Encoding and Git-Protocol go on, each in the shape git sends it. Of the answer only a 2xx with git's own Content-Type comes back, with that type and Cache-Control: no-cache; anything else is fixed words in plain text, never the service's body or headers. A redirect is never followed. " +
@@ -32,6 +33,7 @@ var (
 		fail(http.StatusForbidden, "The rules refuse the call, a person refused it, the token may not call it, or the service refused the request (403); the body, plain text, says which."),
 		fail(http.StatusNotFound, "No such integration, it has no git form, the path is not git's smart HTTP on <owner>/<repo>.git, or the service has no such repository the token can see; the body says which."),
 		fail(http.StatusUnsupportedMediaType, "The request's Content-Type or Content-Encoding is not one git sends."),
+		fail(http.StatusTooManyRequests, "Too many git requests are under way: 16 of this turn or key, or 128 on this service; the body says which. Nothing left."),
 		fail(http.StatusBadGateway, "The secret cannot be used, the service refused the token (401), could not be reached, sent the request elsewhere, or answered with something that is not git's; the body says which. Never 401 for the service's own, which would make git ask for a password.")}
 )
 
@@ -61,6 +63,14 @@ func (a *API) integrationGit(w http.ResponseWriter, r *http.Request, id string) 
 		gitError(w, http.StatusBadRequest, "this path is for git itself: use it as a git remote, not through call_api")
 		return
 	}
+	// Its place is held until the request is over: while a person is asked,
+	// and until its upload and its answer have ended.
+	free, full := a.gitPlaces.enter(callerOf(r))
+	if full != "" {
+		gitError(w, http.StatusTooManyRequests, full)
+		return
+	}
+	defer free()
 	ctx, leave := a.whileTurnRuns(w, r)
 	defer leave()
 	r = r.WithContext(ctx)
@@ -97,7 +107,7 @@ func (a *API) integrationGit(w http.ResponseWriter, r *http.Request, id string) 
 		ic.completed(0, 0, gitTurnEnded)
 		panic(http.ErrAbortHandler)
 	}
-	sent, err := a.edge().Git(ctx, rec, rt, r, w)
+	sent, err := a.edge().Git(ctx, rec, rt, r, func() { setReadDeadline(w, passed) }, w)
 	ic.sent = sent.Up
 	var ref *integration.Refused
 	switch {
@@ -117,6 +127,59 @@ func (a *API) integrationGit(w http.ResponseWriter, r *http.Request, id string) 
 	// What is left of a body the service did not wait for is read by the
 	// server, for this long at most.
 	setReadDeadline(w, a.cfg.BodyTimeout)
+}
+
+// A git request has no time limit, so what bounds the requests a caller, or
+// all of them, can leave open is their number: each holds two connections, a
+// few goroutines and two small buffers.
+const (
+	// MaxGitCalls bounds the git requests under way at once, service-wide.
+	MaxGitCalls = 128
+	// MaxGitCallsEach bounds one caller's, a turn's or an API key's, so none
+	// takes them all. git itself makes one at a time for each repository.
+	MaxGitCallsEach = 16
+)
+
+const (
+	tooManyGit    = "too many git requests are under way on this service (128 at most); retry in a moment"
+	tooManyOwnGit = "too many git requests of this turn or key are under way (16 at most); let one end, and retry"
+)
+
+// gitPlaces are the git requests under way. Its zero value is ready.
+type gitPlaces struct {
+	mu sync.Mutex
+	n  int
+	by map[waiter]int
+}
+
+// enter takes a place for a request of c, never waiting: full says which
+// limit left none. free gives it back.
+func (g *gitPlaces) enter(c *caller) (free func(), full string) {
+	who := waiter{key: c.KeyID}
+	if c.Turn != "" {
+		who = waiter{turn: c.Turn}
+	}
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	switch {
+	case g.by[who] >= MaxGitCallsEach:
+		return nil, tooManyOwnGit
+	case g.n >= MaxGitCalls:
+		return nil, tooManyGit
+	}
+	if g.by == nil {
+		g.by = map[waiter]int{}
+	}
+	g.n++
+	g.by[who]++
+	return func() {
+		g.mu.Lock()
+		defer g.mu.Unlock()
+		g.n--
+		if g.by[who]--; g.by[who] == 0 {
+			delete(g.by, who)
+		}
+	}, ""
 }
 
 // whileTurnRuns is r's context, ended too when its turn's token stops

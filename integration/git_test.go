@@ -8,9 +8,11 @@ import (
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"os"
 	"runtime"
 	"strconv"
 	"strings"
+	"sync/atomic"
 	"testing"
 
 	"github.com/staysup/agentbus/credentials"
@@ -122,7 +124,7 @@ func TestGitSendsTheSecretAndFourHeaders(t *testing.T) {
 		r.Header.Set(k, v)
 	}
 	w := httptest.NewRecorder()
-	sent, err := e.Git(context.Background(), rec, fetchRoute, r, w)
+	sent, err := e.Git(context.Background(), rec, fetchRoute, r, nil, w)
 	if err != nil || sent.Status != 200 || sent.Up != int64(len(packed)) || sent.Down != 6 || w.Body.String() != "ANSWER" {
 		t.Fatalf("%+v %v %q", sent, err, w.Body.String())
 	}
@@ -144,7 +146,7 @@ func TestGitSendsTheSecretAndFourHeaders(t *testing.T) {
 	r = gitRequest(refsRoute, nil)
 	r.Header.Set("Accept", "TURNTOKEN")
 	r.Header.Set("Git-Protocol", "version=2:TURNTOKEN")
-	if _, err := e.Git(context.Background(), rec, refsRoute, r, httptest.NewRecorder()); err != nil {
+	if _, err := e.Git(context.Background(), rec, refsRoute, r, nil, httptest.NewRecorder()); err != nil {
 		t.Fatal(err)
 	}
 	if at != "GET /git/o/r.git/info/refs?service=git-upload-pack" || got.Get("Accept") != "" || got.Get("Git-Protocol") != "" {
@@ -164,7 +166,7 @@ func TestGitRefusesWhatGitNeverSends(t *testing.T) {
 		r := gitRequest(pushRoute, strings.NewReader("x"))
 		change(r.Header)
 		var ref *Refused
-		if _, err := e.Git(context.Background(), rec, pushRoute, r, httptest.NewRecorder()); !errors.As(err, &ref) || !ref.NotSent || ref.Status != 415 {
+		if _, err := e.Git(context.Background(), rec, pushRoute, r, nil, httptest.NewRecorder()); !errors.As(err, &ref) || !ref.NotSent || ref.Status != 415 {
 			t.Errorf("%s: %v", name, err)
 		}
 	}
@@ -224,7 +226,7 @@ func TestGitGivesBackOnlyGitsAnswer(t *testing.T) {
 				io.WriteString(w, "SERVICEWORDS "+auth)
 			}))
 			w := httptest.NewRecorder()
-			sent, err := e.Git(context.Background(), rec, pushRoute, gitRequest(pushRoute, strings.NewReader("BODY")), w)
+			sent, err := e.Git(context.Background(), rec, pushRoute, gitRequest(pushRoute, strings.NewReader("BODY")), nil, w)
 			if sent.Status != c.status || sent.Up != 4 {
 				t.Errorf("sent %+v", sent)
 			}
@@ -258,7 +260,7 @@ func TestGitTakesOnlyTheSecretItIsBoundTo(t *testing.T) {
 	refused := func(what, words string) {
 		t.Helper()
 		var ref *Refused
-		_, err := e.Git(context.Background(), rec, refsRoute, gitRequest(refsRoute, nil), httptest.NewRecorder())
+		_, err := e.Git(context.Background(), rec, refsRoute, gitRequest(refsRoute, nil), nil, httptest.NewRecorder())
 		if !errors.As(err, &ref) || !ref.NotSent || ref.Status != 502 || !strings.Contains(ref.Why, words) {
 			t.Errorf("%s: %+v", what, ref)
 		}
@@ -289,7 +291,7 @@ func TestGitTellsACutFromAnEnd(t *testing.T) {
 			panic(http.ErrAbortHandler)
 		}))
 		w := httptest.NewRecorder()
-		sent, err := e.Git(context.Background(), rec, refsRoute, gitRequest(refsRoute, nil), w)
+		sent, err := e.Git(context.Background(), rec, refsRoute, gitRequest(refsRoute, nil), nil, w)
 		var ref *Refused
 		if !errors.As(err, &ref) || !ref.Cut || ref.Why != gitCut || sent.Status != 200 || sent.Down != 4 {
 			t.Fatalf("%+v %+v", sent, ref)
@@ -303,7 +305,7 @@ func TestGitTellsACutFromAnEnd(t *testing.T) {
 		}))
 		r := gitRequest(pushRoute, io.MultiReader(strings.NewReader("HALF"), errReader{io.ErrUnexpectedEOF}))
 		r.ContentLength = -1
-		sent, err := e.Git(context.Background(), rec, pushRoute, r, httptest.NewRecorder())
+		sent, err := e.Git(context.Background(), rec, pushRoute, r, nil, httptest.NewRecorder())
 		var ref *Refused
 		if !errors.As(err, &ref) || ref.Why != gitUploadCut || sent.Status != 0 || sent.Up != 4 {
 			t.Fatalf("%+v %+v", sent, ref)
@@ -325,7 +327,7 @@ func TestGitTellsACutFromAnEnd(t *testing.T) {
 		t.Cleanup(func() { close(release) }) // before the server closes
 		ctx, cancel := context.WithCancel(context.Background())
 		go func() { <-asked; cancel() }()
-		_, err := e.Git(ctx, rec, refsRoute, gitRequest(refsRoute, nil), httptest.NewRecorder())
+		_, err := e.Git(ctx, rec, refsRoute, gitRequest(refsRoute, nil), nil, httptest.NewRecorder())
 		var ref *Refused
 		if !errors.As(err, &ref) || ref.Status == 0 && !ref.Cut {
 			t.Fatalf("%+v", ref)
@@ -369,7 +371,7 @@ func TestGitHoldsNoBody(t *testing.T) {
 	run := func(size int64) {
 		r := gitRequest(pushRoute, zeros(size))
 		r.ContentLength = -1
-		sent, err := e.Git(context.Background(), rec, pushRoute, r, discard{http.Header{}})
+		sent, err := e.Git(context.Background(), rec, pushRoute, r, nil, discard{http.Header{}})
 		if err != nil || sent.Up != size || sent.Down != size {
 			t.Fatalf("%+v %v", sent, err)
 		}
@@ -406,7 +408,7 @@ func TestGitStreamsAsItComes(t *testing.T) {
 		io.WriteString(pw, "two")
 		pw.Close()
 	}()
-	if _, err := e.Git(context.Background(), rec, pushRoute, r, w); err != nil || w.b.String() != "one two" {
+	if _, err := e.Git(context.Background(), rec, pushRoute, r, nil, w); err != nil || w.b.String() != "one two" {
 		t.Fatalf("%v %q", err, w.b.String())
 	}
 }
@@ -426,3 +428,46 @@ func (w *watched) Write(p []byte) (int, error) {
 	return w.b.Write(p)
 }
 func (w *watched) Flush() {}
+
+// pausedBody is a turn's upload that sends a little and then pauses, until
+// end ends the read that waits.
+type pausedBody struct {
+	begun, ended chan struct{}
+	sent         bool
+	out          atomic.Bool // no read is under way
+}
+
+func (b *pausedBody) Read(p []byte) (int, error) {
+	if !b.sent {
+		b.sent = true
+		return copy(p, "PACK"), nil
+	}
+	b.out.Store(false)
+	close(b.begun)
+	<-b.ended
+	b.out.Store(true)
+	return 0, os.ErrDeadlineExceeded
+}
+
+// A service that answers before it took the whole upload ends the call, and
+// with it the read of the turn's body that waits: once Git returns nothing
+// reads the body any more. The answer stands: the upload was not what ended
+// the call.
+func TestGitEarlyAnswerEndsThePausedUpload(t *testing.T) {
+	b := &pausedBody{begun: make(chan struct{}), ended: make(chan struct{})}
+	e, rec, _ := gitEdge(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		_ = http.NewResponseController(w).EnableFullDuplex()
+		testwait.Recv(t, "the upload pauses", b.begun)
+		w.WriteHeader(http.StatusForbidden)
+	}))
+	r := gitRequest(pushRoute, b)
+	r.ContentLength = 1 << 20
+	_, err := e.Git(context.Background(), rec, pushRoute, r, func() { close(b.ended) }, httptest.NewRecorder())
+	var ref *Refused
+	if !errors.As(err, &ref) || ref.Status != http.StatusForbidden || ref.Cut {
+		t.Fatalf("%v, want the service's 403", err)
+	}
+	if !b.out.Load() {
+		t.Fatal("Git returned while the turn's body was still being read")
+	}
+}
