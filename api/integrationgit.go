@@ -107,7 +107,18 @@ func (a *API) integrationGit(w http.ResponseWriter, r *http.Request, id string) 
 		ic.completed(0, 0, gitTurnEnded)
 		panic(http.ErrAbortHandler)
 	}
-	sent, err := a.edge().Git(ctx, rec, rt, r, func() { setReadDeadline(w, passed) }, w)
+	up := integration.NewUpload(r.Body)
+	defer func() {
+		// The turn has its answer. A read of its body that still waits is
+		// ended only now, and unwatched: ending it cancels the request, which
+		// must not reach the answer (whileTurnRuns).
+		leave()
+		up.Stop(func() { setReadDeadline(w, passed) })
+		// What is left of a body the service did not wait for is read by
+		// the server, for this long at most.
+		setReadDeadline(w, a.cfg.BodyTimeout)
+	}()
+	sent, err := a.edge().Git(ctx, rec, rt, r, up, w)
 	ic.sent = sent.Up
 	var ref *integration.Refused
 	switch {
@@ -124,9 +135,6 @@ func (a *API) integrationGit(w http.ResponseWriter, r *http.Request, id string) 
 		ic.completed(sent.Status, sent.Down, "the call through the integration failed")
 		panic(http.ErrAbortHandler)
 	}
-	// What is left of a body the service did not wait for is read by the
-	// server, for this long at most.
-	setReadDeadline(w, a.cfg.BodyTimeout)
 }
 
 // A git request has no time limit, so what bounds the requests a caller, or
@@ -215,13 +223,13 @@ func (a *API) whileTurnRuns(w http.ResponseWriter, r *http.Request) (context.Con
 			}
 		}()
 	}
-	return ctx, func() {
+	return ctx, sync.OnceFunc(func() {
 		if !stop() {
 			<-unblocked // it touches the connection no more once this returns
 		}
 		cancel()
 		away()
-	}
+	})
 }
 
 // gitError answers status with why in plain text, the one type git shows.

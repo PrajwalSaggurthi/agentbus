@@ -3,6 +3,7 @@
 package api
 
 import (
+	"bufio"
 	"io"
 	"net"
 	"net/http"
@@ -737,5 +738,61 @@ func TestGitPlacesOfAllCallers(t *testing.T) {
 	frees[0]()
 	if _, full := g.enter(turn(MaxGitCalls)); full != "" {
 		t.Fatalf("after one ended: %s", full)
+	}
+}
+
+// The turn has paused its push when the service answers, or goes away. The
+// turn gets that answer whole, or words that say why there is none, though it
+// never sends the rest; and the request is over then, its place free.
+func TestGitAnswersATurnThatPausedItsPush(t *testing.T) {
+	const result = "application/x-git-receive-pack-result"
+	for _, c := range []struct {
+		name  string
+		serve func(w http.ResponseWriter)
+		code  int
+		body  string
+		err   string // as recorded
+	}{
+		{"an early refusal", func(w http.ResponseWriter) { w.WriteHeader(http.StatusForbidden) }, 403, "refused the request (403)", "refused the request (403)"},
+		{"an early answer", func(w http.ResponseWriter) {
+			w.Header().Set("Content-Type", result)
+			io.WriteString(w, strings.Repeat("0000", 50_000))
+		}, 200, strings.Repeat("0000", 50_000), ""},
+		{"no answer", func(http.ResponseWriter) { panic(http.ErrAbortHandler) }, 502, "could not be reached", "could not be reached"},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			e, f := gitEnv(t, func(*settings.Policy) {})
+			f.setGit(func(w http.ResponseWriter, r *http.Request) {
+				_ = http.NewResponseController(w).EnableFullDuplex()
+				if _, err := io.ReadFull(r.Body, make([]byte, 4)); err != nil {
+					t.Error(err)
+				}
+				c.serve(w)
+			})
+			conn, err := net.Dial("tcp", strings.TrimPrefix(e.srv.URL, "http://"))
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer conn.Close()
+			io.WriteString(conn, "POST /api/v0/integrations/gh/git/o/r.git/git-receive-pack HTTP/1.1\r\nHost: "+strings.TrimPrefix(e.srv.URL, "http://")+
+				"\r\nAuthorization: Bearer "+mcpWriteTok+"\r\nContent-Type: application/x-git-receive-pack-request\r\nContent-Length: 1000000\r\n\r\nPACK")
+			resp, err := http.ReadResponse(bufio.NewReader(conn), nil)
+			if err != nil {
+				t.Fatal(err)
+			}
+			b, err := io.ReadAll(resp.Body)
+			if err != nil || resp.StatusCode != c.code || !strings.Contains(string(b), c.body) {
+				t.Fatalf("%d, %d bytes, %v: %.200s", resp.StatusCode, len(b), err, b)
+			}
+			evs := gitCallEvents(t, e, event.IntegrationCompleted, "gh_git_push")
+			if len(evs) != 1 || evs[0].IntegrationSent != 4 || (c.err == "") != (evs[0].Error == "") || !strings.Contains(evs[0].Error, c.err) {
+				t.Fatalf("recorded %+v", evs)
+			}
+			testwait.Until(t, "its place to be free", func() bool {
+				e.api.gitPlaces.mu.Lock()
+				defer e.api.gitPlaces.mu.Unlock()
+				return e.api.gitPlaces.n == 0
+			})
+		})
 	}
 }

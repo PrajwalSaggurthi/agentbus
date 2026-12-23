@@ -27,6 +27,7 @@ import (
 	"log/slog"
 	"net"
 	"net/http"
+	"net/http/httptrace"
 	"os"
 	"path/filepath"
 	"regexp"
@@ -291,7 +292,10 @@ func (valueless) Value(any) any                 { return nil }
 // Sender sends a Call's copy: an http.Transport of this package's own, made
 // by NewSender. It has no method, so nothing outside this package sends
 // through it or sees what it sends.
-type Sender struct{ t *http.Transport }
+type Sender struct {
+	t   *http.Transport
+	own bool // SenderOptions.OwnConn
+}
 
 // A Sender's limits and pooling: Go's own, from http.DefaultTransport and
 // its dialer in net/http/transport.go of Go 1.27.5. Constants, so nothing
@@ -323,10 +327,11 @@ type SenderOptions struct {
 	// DisableCompression asks the vendor for no compressed reply, so it
 	// reaches the agent as the vendor sent it.
 	DisableCompression bool
-	// HTTP1 keeps to HTTP/1.1, so each call under way has a connection of
-	// its own: a call whose side stopped reading then holds up no other, as
-	// it can on an HTTP/2 connection they share.
-	HTTP1 bool
+	// OwnConn gives each call a connection of its own, HTTP/1.1 and closed
+	// after it: a call whose side stopped reading then holds up no other, as
+	// it can on an HTTP/2 connection they share. Once that connection has
+	// closed, the call's body is closed too (ownConn).
+	OwnConn bool
 }
 
 // NewSender is a Sender of this package's own transport, built field by
@@ -343,7 +348,15 @@ func NewSender(o SenderOptions) *Sender {
 		TLSHandshakeTimeout: handshakeLimit,
 		DisableCompression:  o.DisableCompression,
 	}
-	if o.HTTP1 {
+	if o.OwnConn {
+		t.DialContext = func(ctx context.Context, network, addr string) (net.Conn, error) {
+			c, err := dialer.DialContext(ctx, network, addr)
+			if err != nil {
+				return nil, err
+			}
+			return &ownConn{Conn: c, gone: make(chan struct{})}, nil
+		}
+		t.DisableKeepAlives = true
 		t.ForceAttemptHTTP2 = false
 		t.Protocols = new(http.Protocols)
 		t.Protocols.SetHTTP1(true)
@@ -353,7 +366,45 @@ func NewSender(o SenderOptions) *Sender {
 		roots.AppendCertsFromPEM(o.RootsPEM)
 		t.TLSClientConfig = &tls.Config{RootCAs: roots}
 	}
-	return &Sender{t: t}
+	return &Sender{t: t, own: o.OwnConn}
+}
+
+// ownConn is the connection of one call of an OwnConn Sender. net/http
+// closes it when the vendor's side ends it, but tells the caller only after
+// its own read of the call's body returned (transport.go, mapRoundTripError,
+// Go 1.27.5). A body whose source waits would hold the call for as long, so
+// the body is closed as the connection is, which ends that read.
+type ownConn struct {
+	net.Conn
+	once sync.Once
+	gone chan struct{} // closed as the connection is
+}
+
+func (c *ownConn) Close() error {
+	c.once.Do(func() { close(c.gone) })
+	return c.Conn.Close()
+}
+
+// closesBody is r, whose body is closed once the connection it is given has
+// closed. The trace is this package's own, on a context with none of the
+// caller's values (valueless), and is handed the connection only.
+func closesBody(r *http.Request) *http.Request {
+	if r.Body == nil || r.Body == http.NoBody {
+		return r
+	}
+	body := r.Body
+	return r.WithContext(httptrace.WithClientTrace(r.Context(), &httptrace.ClientTrace{GotConn: func(i httptrace.GotConnInfo) {
+		conn := i.Conn
+		if t, ok := conn.(*tls.Conn); ok {
+			conn = t.NetConn()
+		}
+		if c, ok := conn.(*ownConn); ok {
+			go func() {
+				<-c.gone
+				_ = body.Close()
+			}()
+		}
+	}}))
 }
 
 // Home puts a login into a turn's agent home at its start: links in Dir,
@@ -874,6 +925,9 @@ func (c Call) send(v string) error {
 		return notSent(&Missing{Why: ErrAgentBusToken})
 	}
 	out.Header.Set(name, sent)
+	if c.Via.own {
+		out = closesBody(out)
+	}
 	resp, err := c.Via.t.RoundTrip(out)
 	if resp != nil {
 		resp.Request = c.Req
