@@ -234,3 +234,47 @@ func TestLogKeepsItsLinesWhenTheNewFileIsLeftEmpty(t *testing.T) {
 		}
 	}
 }
+
+func TestLogKeepsItsLinesWhenTheOldFileCannotGetItsNameBack(t *testing.T) {
+	p := filepath.Join(t.TempDir(), "service.log")
+	l, err := Open(p, 60, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer l.Close()
+	l.Printf("before the rotation, a line of some length")
+	open := l.openFile
+	l.openFile = func(path string) (*os.File, error) {
+		// A folder in its place: the old file cannot be renamed back.
+		if err := os.Mkdir(path, 0o700); err != nil {
+			t.Error(err)
+		}
+		return nil, os.ErrPermission
+	}
+	l.Printf("while the new file cannot be opened")
+	l.openFile = open
+	// What is left in its place is an empty file.
+	if err := os.Remove(p); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(p, nil, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	l.Printf("after it can be again")
+	old, err := os.ReadFile(p + ".1")
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, want := range []string{"before the rotation", "while the new file"} {
+		if !strings.Contains(string(old), want) {
+			t.Errorf("service.log.1 lacks %q: %q", want, old)
+		}
+	}
+	cur, err := os.ReadFile(p)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(string(cur), "after it can be again") {
+		t.Errorf("service.log lacks the new line: %q", cur)
+	}
+}

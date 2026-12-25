@@ -51,6 +51,9 @@ type Log struct {
 	now  func() time.Time
 	f    *os.File
 	size int64
+	// moved is set while f is still <path>.1, after a rotation that failed
+	// and could not give it its name back.
+	moved bool
 	// openFile is openPrivate; a test sets it to one that fails.
 	openFile func(path string) (*os.File, error)
 }
@@ -101,13 +104,18 @@ func (l *Log) Printf(format string, args ...any) {
 	if l.size > 0 && l.size+int64(len(line)) > l.max {
 		// The old file is closed only once the new one is open. When the open
 		// fails (no descriptor free, say), the old file gets its name back,
-		// lines go on into it, past Max, and the next line tries again.
+		// lines go on into it, past Max, and the next line tries again. When
+		// it cannot get its name back, it stays <path>.1, and the next try
+		// must not rename what is at path over it.
 		old := l.f
-		renamed := os.Rename(l.path, l.path+".1") == nil
+		if !l.moved {
+			l.moved = os.Rename(l.path, l.path+".1") == nil
+		}
 		if err := l.open(); err == nil {
 			old.Close()
-		} else if renamed {
-			_ = os.Rename(l.path+".1", l.path)
+			l.moved = false
+		} else if l.moved {
+			l.moved = os.Rename(l.path+".1", l.path) != nil
 		}
 	}
 	n, _ := io.WriteString(l.f, line)
