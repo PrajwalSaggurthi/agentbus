@@ -2,33 +2,28 @@
 
 The basic direction. Not a dated plan. Each issue sits in a milestone, so you can see what comes first.
 
-## Done: one developer, many agents (0.6.x, up to 0.6.15)
+## Done: one developer, many agents (up to 0.7.3)
 
 - **Any agent, any model.** Claude Code, Codex, Antigravity and OpenCode, and any model through OpenRouter.
 - **Agents work together.** One agent asks another, from any vendor, to answer, build or check its work.
 - **Each agent has a mode.** Direct works in your folder; Copy works in its own copy, and your code changes only when
   you Apply; Sandbox is Copy with your permission rules on.
 - **Talk to a busy agent.** A message reaches it while it works.
-- **See everything.** Every model call and what it cost, and a live map of who asked whom.
-- **API keys.** Scripts and tools reach AgentBus with keys of their own.
+- **See everything.** Every model call, a live map of who asked whom, and what each agent, key, session and turn cost.
+- **Each agent has its own key,** and you say what each key may do.
+- **GitHub without handing out your token.** AgentBus adds it to each call; no agent holds it.
+- **Ready-made agents and integrations,** each saying what it needs.
 
-## Now: a clearer record, a cleaner machine (0.6.16 and after)
+## Now: simpler, one release at a time
 
-- **What each agent spent,** per agent and per request.
-- **A finished turn leaves nothing running** on your machine.
-- **Fewer surprises inside the wall** for the tools an agent runs.
-- **Agents that run AgentBus:** a Direct agent can manage it as you can. Approvals stay yours.
-- **Agents that build a team:** an agent starts another agent in its own workspace, and hears back when the work
-  is done.
-- **Pick or make a folder** for a session, from the cockpit or the API.
-- **AgentBus under other tools:** another tool can drive your agents with its own key, and its own approval before
-  anything is applied.
-
-## Next: programs (0.7)
-
-Standing instructions that react to events: something happens (a new pull request, a message), agents do the work,
-an action goes out (a review, a reply). Checks, landings and choosing a model within a budget become programs, outside
-the core.
+- **0.7.4, one permission system:** the rules on keys replace modes, approvals and the Settings rules, and cover
+  integrations too.
+- **0.7.5, simpler sessions:** start one without a folder, delete one completely, and a clearer API for assistants.
+- **0.7.6, work runs anywhere:** agents in containers, each turn sent to a machine that has what it needs, and sessions
+  that move to another machine.
+- **0.7.7, folders by rule:** choose which folders each agent may read, write or not see at all.
+- **0.7.8, schedules and programs:** agents that start on a timer, and ready-made workflows you can install.
+- **0.7.9, agents work in your folders directly:** Copy and Apply are retired.
 
 ## Then
 

@@ -9,6 +9,138 @@ Versions 0.2.0, 0.5.3, 0.6.8, 0.6.9 and 0.6.13 were never released. 0.2.0 was
 tagged but shipped as 0.3.0. 0.7.2 was tagged but never published: its work
 ships in 0.7.3.
 
+## 0.7.3 (2026-12-25)
+
+[Release notes](https://github.com/StaysUp/agentbus/releases/tag/v0.7.3)
+
+### Security
+
+- **Slack app-level tokens** (`xapp-1-...`) are hidden in error text, as `xox?-`
+  tokens already were.
+
+### Breaking
+
+- **Upgrade your data once.** Stop agentbus. Run `upgrade073`, which comes with
+  this release, with your data folder: `upgrade073 ~/.local/share/agentbus`.
+  Then start again. It gives every agent a key and keeps every key as it was.
+  An `on` whose key had been revoked is turned off: 0.7.2 refused what it
+  delivered. The upgrade removes no files. Until you run it, this release does
+  not start on the folder.
+- **The way back.** The upgrade first copies `jobs.db` beside itself and prints
+  the copy's name. Stop agentbus, put that copy in the place of `jobs.db`, and
+  start the older version.
+- **Every agent has a key of its own,** made with it. The agent's turns act with
+  it, and every turn's record names it. It has no value, so nothing can use it
+  from outside. `GET /api/v0/keys` lists it, and an agent's reply has `key_id`.
+- **A revoke is simple.** The key and every key made below it are refused from
+  their next use. Turns the key asked for still run, those that wait too: a turn
+  acts with its agent's key. Stop them yourself after a leak (`SECURITY.md`).
+- **A turn whose agent's key ended asks for no more work.** It finishes, but a
+  turn, an apply or another folder job it asks for gets 403.
+- **Your first key is the root.** Revoking it ends every key and every agent.
+- **Removing an agent ends its key,** and every key and agent made below it. A
+  turn that names it gets 403, not 400.
+- **`made_by` is always a key.** For what an agent's turn made, it is that
+  agent's key.
+- **A key has a policy, and it decides.** A key starts with everything the key
+  that makes it may do. Its policy only takes away: `allow` keeps only what it
+  names, `allow: []` keeps nothing, and `forbid` wins. Every request must pass
+  every key up to the root key, your first one.
+- **Nothing you use changes by the upgrade.** Every key and every agent may do
+  after it what it could before. Narrow them yourself, when you want to.
+- **A refused call says why.** The 403 names the action, the line that refused
+  it, whose act it was and the keys that decided. The record keeps it as
+  `action.refused`, refused reads too.
+- **A running turn keeps the lines it started with.** A change to its
+  agent's key, or its end, reaches the agent's next turn. Press Stop to end a turn now.
+- **`by_turn` names the turn** that asked for a key, beside `made_by`.
+- **An agent's name may not hold `*`**, since a policy reads it as a pattern.
+- **The event stream leaves out what a key may not read.** An event of no
+  session, such as a key's change, goes only to a key that may read what it
+  holds. A key with no lines taken away sees every event, as before.
+- **A revoked key's open event stream closes,** within 15 seconds, and sends
+  nothing recorded after the revoke. A changed policy holds on an open stream.
+- **A refusal repeated within a minute is counted, not recorded.** The next one
+  says how many were left out, in `repeats`.
+
+### Added
+
+- **See what work cost** with `GET /api/v0/costs?by=…`: by the key a turn acted
+  with (`acting_key`), the key that started the work (`starting_key`), agent,
+  session or turn, the most expensive first, over any time range. Calls with no
+  known price are listed by model, never counted as 0. The first start after the
+  upgrade builds an index for it: about 7 seconds on a record of 5 GB.
+- **Claude Opus 5.6 and Sonnet 5.6 have prices.** Calls recorded before this
+  release stay without one.
+- **Change a key's policy** with `PATCH /api/v0/keys/{id}` and the version you
+  read; a stale one answers 409. A key may only narrow itself, and a key above
+  it may give back what it took away.
+- **Read one key** with `GET /api/v0/keys/{id}`, the one you call with at
+  `/keys/me`, and what a revoke would end, and which turns go on, at
+  `/keys/{id}/made`.
+- **Signing in to the cockpit again ends nothing.** What you make in the browser
+  belongs to the key the sign-in acts with.
+- **Make an agent that may do less** with `policy` on `POST /api/v0/agents`: its
+  own key takes the lines.
+- **A cockpit sign-in takes no policy.** Change the key it holds; the refusal
+  names it.
+- **A package says what it needs and how to get it.** An integration package says
+  which token to make, with which rights, and where. A package can also name what
+  a runner must have, such as `codex`, and how to install it. `GET
+  /api/v0/packages` and `GET /api/v0/integrations` show each need, and whether it
+  is met now.
+- **Saved agents show `ready` and `why`,** as integrations do. `why` is the first
+  need that is not met, in the package's own words. A turn on a machine without
+  the agent's program ends with those words too, when its package has them.
+- **An unmet need never stops an add.** You can add first and set up after.
+  AgentBus installs nothing. Until an integration's needs are met, its calls are
+  refused and not sent.
+- **If you write packages:** an integration package whose service takes a secret
+  must now have `needs.secret.how`. One whose service takes none may not.
+- **A package says what its agent may do.** An agent package can list the
+  policy lines its role needs, under `needs.policy`. `GET /api/v0/packages`
+  shows them before you make the agent, and the agent's own key gets them. Your
+  key must hold each `allow` line. Send `policy` to use your own lines instead.
+- **Agents you already have keep their keys as they are**, whatever a newer
+  package lists.
+- **Add an integration, then set its token.** Add GitHub from its package with
+  `POST /api/v0/integrations`, then save a GitHub token as the secret
+  `integration/github`. There is no second form and no repository to name. Until
+  the token is set, the integration is not ready, says what it needs, and sends
+  nothing. If GitHub refuses the token or does not answer within 30 seconds, the
+  token stays saved and the answer says why.
+- **A policy line decides each step:** `createIntegration` for the add and
+  `setSecret` for the token. A Direct agent has both.
+- **A token goes only to its package's own addresses.** The package fixes them,
+  and no request can name another. A service at another address is another
+  package.
+- **The token decides which repositories agents reach.** GitHub's own rules
+  limit pull requests, as they limit pushes. AgentBus keeps agents to no
+  repository and no branch. This replaces what the 0.7.2 list says of pull
+  requests (one repository, from `agent/*` onto `main`), which no release had.
+- **`GET /api/v0/integrations` says whether each one is ready**, or why not, and
+  lists the ones you can add.
+- **Each call through an integration is recorded** with its repository, when it
+  names one: a tool's call as well as git's.
+
+### Fixed
+
+- **A secret an agent sets through `call_api` stays out of the record** when a
+  rule holds or refuses the call. Before, that record held the value.
+- **A Claude Code turn no longer fails with the 400 that asks for the
+  `inline-tools` beta** (`tool_addition blocks require anthropic-beta`). A
+  request that does not carry the beta is sent without the earlier turns'
+  tool announcements, and they stay out for the rest of that turn.
+- **A Copy or Direct turn waits for no one again.** A command named by a
+  variable, such as `$DIR/tool`, was held for a person and then refused, though
+  no rule asked, and `run_command` refused it too. It now runs, unless one of
+  your Forbid rules could be it.
+- **The runner that `agentbus up` starts leaves when `up` stops during a
+  restart.** It could stay behind and keep trying to reach the stopped `up`.
+  Since 0.7.1 a restarted runner waits for a control that does not answer.
+  The one `up` starts now stops instead, and an `up` that still runs starts
+  the next one.
+
 ## 0.7.2 (2026-12-23)
 
 Tagged, never published. Everything here ships in 0.7.3.
