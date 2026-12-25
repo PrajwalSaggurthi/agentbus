@@ -51,6 +51,8 @@ type Log struct {
 	now  func() time.Time
 	f    *os.File
 	size int64
+	// openFile is openPrivate; a test sets it to one that fails.
+	openFile func(path string) (*os.File, error)
 }
 
 // Open opens or creates the log at path. max at or below zero means 10 MiB.
@@ -62,7 +64,7 @@ func Open(path string, max int64, now func() time.Time) (*Log, error) {
 	if now == nil {
 		now = time.Now
 	}
-	l := &Log{path: path, max: max, now: now}
+	l := &Log{path: path, max: max, now: now, openFile: openPrivate}
 	if err := l.open(); err != nil {
 		return nil, err
 	}
@@ -70,7 +72,7 @@ func Open(path string, max int64, now func() time.Time) (*Log, error) {
 }
 
 func (l *Log) open() error {
-	f, err := openPrivate(l.path)
+	f, err := l.openFile(l.path)
 	if err != nil {
 		return err
 	}
@@ -98,12 +100,14 @@ func (l *Log) Printf(format string, args ...any) {
 	}
 	if l.size > 0 && l.size+int64(len(line)) > l.max {
 		// The old file is closed only once the new one is open. When the open
-		// fails (no descriptor free, say), lines go on into the old file, past
-		// Max, and the next line tries again.
+		// fails (no descriptor free, say), the old file gets its name back,
+		// lines go on into it, past Max, and the next line tries again.
 		old := l.f
-		_ = os.Rename(l.path, l.path+".1")
+		renamed := os.Rename(l.path, l.path+".1") == nil
 		if err := l.open(); err == nil {
 			old.Close()
+		} else if renamed {
+			_ = os.Rename(l.path+".1", l.path)
 		}
 	}
 	n, _ := io.WriteString(l.f, line)

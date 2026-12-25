@@ -201,3 +201,36 @@ func TestLogRotatesOnceItsFileCanBeOpenedAgain(t *testing.T) {
 		t.Errorf("service.log: %q", b)
 	}
 }
+
+// A rotation that renamed the file but could not finish the new one puts the
+// old file back, so the next try does not rename an empty file over it.
+func TestLogKeepsItsLinesWhenTheNewFileIsLeftEmpty(t *testing.T) {
+	p := filepath.Join(t.TempDir(), "service.log")
+	l, err := Open(p, 60, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer l.Close()
+	l.Printf("before the rotation, a line of some length")
+	open := l.openFile
+	l.openFile = func(path string) (*os.File, error) {
+		f, err := open(path)
+		if err != nil {
+			return nil, err
+		}
+		f.Close()
+		return nil, os.ErrPermission // as when its mode cannot be set
+	}
+	l.Printf("while the new file cannot be finished")
+	l.openFile = open
+	l.Printf("after it can be again")
+	old, err := os.ReadFile(p + ".1")
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, want := range []string{"before the rotation", "while the new file"} {
+		if !strings.Contains(string(old), want) {
+			t.Errorf("service.log.1 lacks %q: %q", want, old)
+		}
+	}
+}
