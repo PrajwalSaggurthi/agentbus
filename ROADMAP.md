@@ -39,7 +39,6 @@ code; **design first** means: post a short plan in the issue before writing code
 - **Usage reports:** use AgentBus on your own work and tell us what got in the way (see CONTRIBUTING.md).
 - **More model routes:** local OpenAI-compatible endpoints (Ollama, LM Studio), the OpenAI Chat Completions format.
 - **More harnesses:** the Gemini CLI, Muse Code.
-- **Roles:** start an agent from a role file, such as the ones in agency-agents.
 - **The first-run path:** clearer messages, the install script, the README.
 - **Prices that stay current:** where the built-in price table drifts from a public source.
 - **Testing:** the first ten minutes (UI and UX rough edges), and security holes.

@@ -23,7 +23,7 @@ ships in 0.7.3.
 - **Upgrade your data once.** Stop agentbus. Run `upgrade073`, which comes with
   this release, with your data folder: `upgrade073 ~/.local/share/agentbus`.
   Then start again. It gives every agent a key and keeps every key as it was.
-  An `on` whose key had been revoked is turned off: 0.7.2 refused what it
+  An `on` whose key had been revoked is turned off: 0.7.1 refused what it
   delivered. The upgrade removes no files. Until you run it, this release does
   not start on the folder.
 - **The way back.** The upgrade first copies `jobs.db` beside itself and prints
@@ -118,6 +118,8 @@ ships in 0.7.3.
   limit pull requests, as they limit pushes. AgentBus keeps agents to no
   repository and no branch. This replaces what the 0.7.2 list says of pull
   requests (one repository, from `agent/*` onto `main`), which no release had.
+  It also replaces three more lines of that list: an add is from a package
+  only, the token is set after the add, and a Direct agent may do both.
 - **`GET /api/v0/integrations` says whether each one is ready**, or why not, and
   lists the ones you can add.
 - **Each call through an integration is recorded** with its repository, when it
