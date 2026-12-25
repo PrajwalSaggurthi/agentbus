@@ -110,6 +110,7 @@ import (
 	"github.com/staysup/agentbus/credentials"
 	"github.com/staysup/agentbus/event"
 	"github.com/staysup/agentbus/harness"
+	"github.com/staysup/agentbus/packages"
 	"github.com/staysup/agentbus/queue"
 	"github.com/staysup/agentbus/redact"
 	"github.com/staysup/agentbus/settings"
@@ -272,6 +273,9 @@ type Config struct {
 	// Agents are the saved agents a job's spec.agent names. Nil takes
 	// spec.agent as a harness name, as before saved agents.
 	Agents *agents.Store
+	// Packages are those of this release: the one an agent was made from says
+	// how to install what it needs. Nil has none.
+	Packages *packages.Set
 	// Settings are the policy and the instructions a runner reads for each
 	// turn (GET /api/v0/runner/settings). Nil sends the defaults.
 	Settings settings.Store
@@ -1329,6 +1333,11 @@ type AttemptStarted struct {
 type TurnAgent struct {
 	Name        string `json:"name"`
 	Description string `json:"description,omitempty"`
+	// Install is how a person installs the turn's harness, in the words of the
+	// package the agent was made from (packages.Needs.Runner): the turn's
+	// refusal on a machine without the program says it (run.Request.Install).
+	// Empty: the package says none, and the runner has the harness's own hint.
+	Install string `json:"install,omitempty"`
 }
 
 // RulesRefusal is a setting control cannot use, so a turn cannot start: where
@@ -1410,6 +1419,10 @@ func (s *Server) start(w http.ResponseWriter, r *http.Request, rn queue.Runner) 
 				if j.Spec.AgentID != "" {
 					if ag, err := s.cfg.Agents.Get(j.Spec.AgentID); err == nil {
 						st.Agent = &TurnAgent{Name: ag.Name, Description: ag.Description}
+						if ag.From != nil {
+							p, _ := s.cfg.Packages.Get(packages.KindAgent, ag.From.Package)
+							st.Agent.Install = p.HowOnRunner(j.Spec.Harness)
+						}
 					}
 				}
 			}

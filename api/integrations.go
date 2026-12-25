@@ -56,18 +56,19 @@ type IntegrationList struct {
 
 // IntegrationState is whether an integration is ready.
 type IntegrationState struct {
-	Ready     bool   `json:"ready" doc:"Its calls can go: its secret is set, and the last answer that says so, in the record, shows the service took it. That is the read of its tools when its secret was set, or any call since. With an MCP server and no such answer yet, it is not ready, and why says it has not been checked. One with no MCP server has nothing to check it with, so it is ready until a call shows otherwise."`
-	Why       string `json:"why,omitempty" doc:"When not ready: why, in words for the person, such as that its secret is not set, that the service refused the token (401), could not be reached or has not been checked yet. A Copy or Sandbox turn, which may not know which secrets are set, reads the same words whatever the reason; one the rules let call it still learns how each of its calls ended, and one whose rules ask a person is told at once, with nobody asked, that a call cannot go."`
+	Ready     bool   `json:"ready" doc:"Its calls can go: all its package needs is met, such as its secret, and the last answer that says so, in the record, shows the service took it. That is the read of its tools when its secret was set, or any call since. With an MCP server and no such answer yet, it is not ready, and why says it has not been checked. One with no MCP server has nothing to check it with, so it is ready until a call shows otherwise."`
+	Why       string `json:"why,omitempty" doc:"When not ready: why, in words for the person, such as that its secret is not set, with how to get one, that a runner lacks what its package needs, that the service refused the token (401), could not be reached or has not been checked yet. A Copy or Sandbox turn, which may not know which secrets are set, reads the same words whatever the reason; one the rules let call it still learns how each of its calls ended, and one whose rules ask a person is told at once, with nobody asked, that a call cannot go."`
 	SecretSet *bool  `json:"secret_set,omitempty" doc:"Its secret is saved. Absent when it takes none, and for a Copy or Sandbox turn, which may not know which secrets are set."`
 }
 
 // IntegrationPackage is one integration a person can add.
 type IntegrationPackage struct {
-	Package string `json:"package" doc:"The package's name, and the name its integration will have, such as github."`
-	Version int    `json:"version" doc:"Its version."`
-	Title   string `json:"title" doc:"What a person calls it, such as GitHub."`
-	Summary string `json:"summary" doc:"The first line of its description."`
-	Secret  string `json:"secret,omitempty" doc:"The secret to set once it is added, such as integration/github, with PUT /api/v0/secrets/<secret>. Absent: it takes none."`
+	Package string        `json:"package" doc:"The package's name, and the name its integration will have, such as github."`
+	Version int           `json:"version" doc:"Its version."`
+	Title   string        `json:"title" doc:"What a person calls it, such as GitHub."`
+	Summary string        `json:"summary" doc:"The first line of its description."`
+	Secret  string        `json:"secret,omitempty" doc:"The secret to set once it is added, such as integration/github, with PUT /api/v0/secrets/<secret>. Absent: it takes none."`
+	Needs   *PackageNeeds `json:"needs,omitempty" doc:"What it needs, each with how to meet it and whether it is met now. None has to be met to add it."`
 }
 
 // ToolsRead is what a read of an integration's tools left out.
@@ -120,7 +121,7 @@ var (
 			at:      atNothing,
 			tag:     "Settings",
 			summary: "List integrations",
-			doc:     "The integrations control keeps, each with its tools and their kinds, its http form's paths, the name of its secret (never its value), the package it was made from, and whether it is ready or why not. packages are the ones not added yet, each with the secret it will need. " + integrationDoc + "No body is read.",
+			doc:     "The integrations control keeps, each with its tools and their kinds, its http form's paths, the name of its secret (never its value), the package it was made from, and whether it is ready or why not. packages are the ones not added yet, each with what it needs and how to get it. " + integrationDoc + "No body is read.",
 			replies: []reply{ok(200, IntegrationList{}, "The integrations."), badRequest, fail(404, noIntegrations)},
 			serve:   plain((*API).listIntegrations)},
 		{method: "GET", path: "/api/v0/integrations/{id}", op: "getIntegration", level: policy.Read, in: inNone,
@@ -242,7 +243,7 @@ func (a *API) keptState(c *caller, rec integration.Record) (IntegrationState, er
 	return st, err
 }
 
-// stateOf says whether rec, kept, is ready: its secret can be used, and
+// stateOf says whether rec, kept, is ready: what its package needs is met, and
 // the last call that says so was taken by the service. That call is read
 // from the record, so it holds across a restart, and the next call the
 // service takes, or refuses the token of, changes it. With an MCP server,
@@ -260,8 +261,7 @@ func (a *API) stateOf(c *caller, rec integration.Record) (IntegrationState, erro
 			st.SecretSet = shown(s.Set)
 		}
 	}
-	if err := a.edge().Usable(rec); err != nil {
-		st.Why = err.Error() // a *integration.Refused: fixed words
+	if st.Why = a.integrationNeeds(c, rec); st.Why != "" {
 		return st, nil
 	}
 	why, answered, err := a.lastRefusal(rec)
@@ -287,14 +287,15 @@ func (a *API) lastRefusal(rec integration.Record) (why string, found bool, err e
 }
 
 // addable are the integration packages with no integration kept of their name.
-func (a *API) addable() []IntegrationPackage {
-	out := []IntegrationPackage{}
+func (a *API) addable(c *caller) []IntegrationPackage {
+	out, found := []IntegrationPackage{}, a.onRunners()
 	for _, p := range a.cfg.Packages.List(packages.KindIntegration) {
 		if _, kept := a.cfg.Integrations.Get(p.Package); kept {
 			continue
 		}
 		rec, _ := a.cfg.Packages.Integration(p.Package)
-		out = append(out, IntegrationPackage{Package: p.Package, Version: p.Version, Title: p.Title, Summary: p.FirstLine(), Secret: rec.Secret})
+		needs, _ := a.needsNow(c, p, nil, found)
+		out = append(out, IntegrationPackage{Package: p.Package, Version: p.Version, Title: p.Title, Summary: p.FirstLine(), Secret: rec.Secret, Needs: needs})
 	}
 	return out
 }
@@ -323,7 +324,7 @@ func (a *API) listIntegrations(w http.ResponseWriter, r *http.Request) {
 		}
 		out.Integrations = append(out.Integrations, v)
 	}
-	out.Packages = a.addable()
+	out.Packages = a.addable(callerOf(r))
 	writeJSON(w, http.StatusOK, out)
 }
 
@@ -390,7 +391,9 @@ func (a *API) createIntegration(w http.ResponseWriter, r *http.Request) {
 // checkIntegration is what an add and a set of a secret end with: it reads the
 // tools of rec, kept, from its service, if it has all it needs to, serves them,
 // and answers how the integration stands. A read that fails keeps the tools there
-// were. It holds no lock: the service may take its time. Its error is the
+// were. It asks for the secret only, not for what a runner must have: it goes
+// from control, and the integration is then ready as soon as a runner has that.
+// It holds no lock: the service may take its time. Its error is the
 // caller's key revoked, or the record or the store unread.
 func (a *API) checkIntegration(r *http.Request, rec integration.Record) (IntegrationView, error) {
 	var read ToolsRead
@@ -529,13 +532,13 @@ const callFailed = "the call through the integration failed"
 // before anything is sent (gateIntegration). A service that refused the token does not count: the next
 // call says whether it still does.
 func (a *API) unready(c *caller, rec integration.Record) string {
-	err := a.edge().Usable(rec)
-	if err == nil {
+	unmet := a.integrationNeeds(c, rec)
+	if unmet == "" {
 		return ""
 	}
 	why := notReady
 	if seesSecrets(c) {
-		why = "it is not ready: " + err.Error() // a *integration.Refused: fixed words
+		why = "it is not ready: " + unmet
 	}
 	return "the integration " + rec.Name + " takes no call now, and nothing was sent: " + why
 }

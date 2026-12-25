@@ -39,7 +39,7 @@ func ownPackage(t *testing.T) string {
 	if err := os.Mkdir(filepath.Join(reg, "integrations"), 0o700); err != nil {
 		t.Fatal(err)
 	}
-	doc := "package: own\nkind: integration\nversion: 1\ntitle: Own\ndescription: Made up.\nspec:\n  name: own\n  git:\n    endpoint: https://git.example.invalid\n    user: x\n"
+	doc := "package: own\nkind: integration\nversion: 1\ntitle: Own\ndescription: Made up.\nneeds: {secret: {how: Make one.}}\nspec:\n  name: own\n  git:\n    endpoint: https://git.example.invalid\n    user: x\n"
 	if err := os.WriteFile(filepath.Join(reg, "integrations", "own.yaml"), []byte(doc), 0o600); err != nil {
 		t.Fatal(err)
 	}

@@ -71,6 +71,9 @@ type Refused struct {
 	Why string
 	// NotSent: nothing left for the service.
 	NotSent bool
+	// NoSecret: the integration has no secret it can use until a person sets
+	// one: none is set, or the one kept cannot be used or was never taken.
+	NoSecret bool
 	// Status, on a pass-through answered but not passed on: the status the
 	// turn's answer takes, with Why as its words.
 	Status int
@@ -123,7 +126,7 @@ func (e *Edge) secretFor(rec Record) (credentials.Name, string, error) {
 	}
 	switch {
 	case rec.SecretVersion == "":
-		return credentials.Name{}, "", &Refused{Why: "the integration has not taken the secret " + n.String() + "; the person sets it again with PUT /api/v0/secrets/" + n.String(), NotSent: true}
+		return credentials.Name{}, "", &Refused{Why: "the integration has not taken the secret " + n.String() + "; the person sets it again with PUT /api/v0/secrets/" + n.String(), NotSent: true, NoSecret: true}
 	case st.Version != rec.SecretVersion:
 		return credentials.Name{}, "", &Refused{Why: "the secret " + n.String() + " " + credentials.NotBound, NotSent: true}
 	}
@@ -144,9 +147,9 @@ func (e *Edge) secretStatus(rec Record) (credentials.Name, credentials.Status, e
 	case err != nil:
 		return credentials.Name{}, credentials.Status{}, &Refused{Why: "the secret " + n.String() + " could not be read", NotSent: true}
 	case st.Unusable:
-		return credentials.Name{}, credentials.Status{}, &Refused{Why: "the secret " + n.String() + " kept on control cannot be used; set it again", NotSent: true}
+		return credentials.Name{}, credentials.Status{}, &Refused{Why: "the secret " + n.String() + " kept on control cannot be used; set it again", NotSent: true, NoSecret: true}
 	case !st.Set:
-		return credentials.Name{}, credentials.Status{}, &Refused{Why: "no secret " + n.String() + " is set; the person sets it with PUT /api/v0/secrets/" + n.String(), NotSent: true}
+		return credentials.Name{}, credentials.Status{}, &Refused{Why: "no secret " + n.String() + " is set; the person sets it with PUT /api/v0/secrets/" + n.String(), NotSent: true, NoSecret: true}
 	}
 	return n, st, nil
 }

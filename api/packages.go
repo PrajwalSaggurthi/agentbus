@@ -10,6 +10,7 @@ import (
 	"io"
 	"net/http"
 
+	"github.com/staysup/agentbus/integration"
 	"github.com/staysup/agentbus/packages"
 )
 
@@ -21,14 +22,14 @@ type PackageList struct {
 // PackageFacts is one package as the list sends it: facts only. The whole
 // package is read from GET /api/v0/packages/{kind}/{id}.
 type PackageFacts struct {
-	Kind    string          `json:"kind" doc:"Its kind: agent, integration or policy."`
-	Package string          `json:"package" doc:"Its name, unique within its kind."`
-	Title   string          `json:"title" doc:"What a person calls it, such as Founder."`
-	Summary string          `json:"summary" doc:"The first line of its description."`
-	Version int             `json:"version" doc:"Its version: a whole number from 1."`
-	Source  string          `json:"source" doc:"Where it comes from: builtin (from the registry repository, bundled into this release) or framework (a policy preset every build carries)."`
-	Uses    []string        `json:"uses,omitempty" doc:"Other things it expects, each as kind/name, such as program/start_agent."`
-	Needs   *packages.Needs `json:"needs,omitempty" doc:"For an agent: the policy lines its role needs, whole, so you see what an agent made from it may do before you make one. Absent: the agent keeps every line of the key that makes it."`
+	Kind    string        `json:"kind" doc:"Its kind: agent, integration or policy."`
+	Package string        `json:"package" doc:"Its name, unique within its kind."`
+	Title   string        `json:"title" doc:"What a person calls it, such as Founder."`
+	Summary string        `json:"summary" doc:"The first line of its description."`
+	Version int           `json:"version" doc:"Its version: a whole number from 1."`
+	Source  string        `json:"source" doc:"Where it comes from: builtin (from the registry repository, bundled into this release) or framework (a policy preset every build carries)."`
+	Uses    []string      `json:"uses,omitempty" doc:"Other things it expects, each as kind/name, such as program/start_agent."`
+	Needs   *PackageNeeds `json:"needs,omitempty" doc:"What it needs, each with how to meet it and whether it is met now, and an agent's policy lines. None has to be met to add it. Absent: it needs nothing."`
 }
 
 // PackageChecked is the answer to POST /api/v0/packages/check.
@@ -67,10 +68,17 @@ func (a *API) listPackages(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusBadRequest, badPkgKind)
 		return
 	}
-	out := []PackageFacts{}
+	out, found := []PackageFacts{}, a.onRunners()
 	for _, p := range a.cfg.Packages.List(kind) {
+		var kept *integration.Record
+		if p.Kind == packages.KindIntegration {
+			if rec, ok := a.cfg.Integrations.Get(p.Package); ok { // a nil store has none
+				kept = &rec
+			}
+		}
+		needs, _ := a.needsNow(callerOf(r), p, kept, found)
 		out = append(out, PackageFacts{Kind: p.Kind, Package: p.Package, Title: p.Title, Summary: p.FirstLine(),
-			Version: p.Version, Source: p.Source, Uses: p.Uses, Needs: p.Needs})
+			Version: p.Version, Source: p.Source, Uses: p.Uses, Needs: needs})
 	}
 	writeJSON(w, http.StatusOK, PackageList{out})
 }

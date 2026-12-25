@@ -255,6 +255,14 @@ changes a package's address, the stored token goes to the new one. If a release
 no longer has the package, the token goes nowhere, and you can only remove the
 integration.
 
+**What a package needs is text, and AgentBus acts on none of it.** A package
+says how to get its token and what a runner must have. AgentBus shows you that
+text and installs nothing. It checks a need only in its own secret store and the
+runners' last reports. While one is not met, a call through the integration is
+refused and not sent. Setting the token still reads the service's tools, as
+above. A Copy or Sandbox agent reads whether an integration is ready, and never
+why not.
+
 Control adds the token to each call. No turn is given it. Your permission rules
 decide which of its tools a turn may use. Removing the integration removes its
 token, if it takes one.

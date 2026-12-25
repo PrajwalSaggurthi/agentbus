@@ -17,7 +17,15 @@ Fields you send win over the package's. The package grants nothing: only who may
 may make one from a package. A package can list the policy lines its role needs, under
 `needs.policy`. The list shows them before you make the agent, and the agent's key gets them. Your
 own key must hold each `allow` line. Send `policy` to use your own lines in place of the package's. A newer
-package changes no agent you already have. An agent's description is its role, up to 16 KiB. A Claude Code or
+package changes no key of an agent you already have.
+
+A package can also say what a runner's machine must have, such as `codex`, and how to install it,
+under `needs.runner`. The list shows whether each is there now. You can make the agent before it is:
+the agent then shows `ready: false`, with the package's own words in `why`. A name no runner can
+report yet, such as `browseros`, always shows as missing. AgentBus installs nothing. A turn on a
+machine without the agent's program ends failed, and says how to install it.
+
+An agent's description is its role, up to 16 KiB. A Claude Code or
 Codex turn is told the whole role. OpenCode and Antigravity turns get no instructions (see Known
 limits below), so they do not get the role either.
 

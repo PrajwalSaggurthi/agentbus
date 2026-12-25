@@ -1647,7 +1647,7 @@ func TestEveryWriteRouteRefusesRevokedKeyAtHandlerEntry(t *testing.T) {
 		RootsPEM: pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: service.Certificate().Raw})})
 	docs := map[string]string{}
 	for _, n := range []string{"seeddel", "routes", "added"} {
-		docs[n] = "package: " + n + "\nkind: integration\nversion: 1\ntitle: T\ndescription: Made up.\nspec:\n  name: " + n +
+		docs[n] = "package: " + n + "\nkind: integration\nversion: 1\ntitle: T\ndescription: Made up.\nneeds: {secret: {how: Make one.}}\nspec:\n  name: " + n +
 			"\n  http:\n    endpoint: " + service.URL + "\n    auth: bearer\n    paths:\n      - {name: set_label, method: POST, match: \"repos/*/*/labels\", kind: tool:send}\n" +
 			"  git:\n    endpoint: " + service.URL + "\n    user: x-access-token\n"
 	}

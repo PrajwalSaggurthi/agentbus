@@ -2169,7 +2169,7 @@ func (r *Runner) request(ctx context.Context, at *attempt) run.Request {
 		req.Settings, req.RulesError = at.settings, at.rulesErr
 	}
 	if at.agent != nil {
-		req.AgentName, req.AgentDescription = at.agent.Name, at.agent.Description
+		req.AgentName, req.AgentDescription, req.Install = at.agent.Name, at.agent.Description, at.agent.Install
 	}
 	// The turn's start is in control's record before its child starts: the
 	// child may ask control at once for what control decides by that start (a

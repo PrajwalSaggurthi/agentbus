@@ -758,7 +758,8 @@ var routes = slices.Concat([]route{
 	{method: "GET", path: "/api/v0/agents", op: "listAgents", level: policy.Read, in: inNone, res: policy.Agent,
 		tag:     "Agents",
 		summary: "List agents",
-		doc: "The saved agents, in the order they were made. A turn names one by id in agent.\n\n" +
+		doc: "The saved agents, in the order they were made. A turn names one by id in agent. " +
+			"ready says whether all that the package an agent was made from needs is met, and why names the first need that is not, with how to meet it. No turn is refused or held for it: one on a machine without its program ends failed, and says how to install it.\n\n" +
 			"A new data folder starts with none, under agentbus up as under agentbus server: add them from what GET /api/v0/harnesses reports. " +
 			"A data folder that already had agents keeps them.",
 		replies:   []reply{ok(200, AgentList{}, "The agents."), badRequest},
@@ -1240,7 +1241,7 @@ var packageRoutes = []route{
 	{method: "GET", path: "/api/v0/packages", op: "listPackages", level: policy.Read, in: inNone,
 		tag:     "Packages",
 		summary: "List packages",
-		doc: "The packages control serves, by kind and then name: facts only, with the first line of each description as summary, and for an agent the policy lines its role needs, so they can be read before one is made. The whole package is read from GET /api/v0/packages/{kind}/{id}.\n\n" +
+		doc: "The packages control serves, by kind and then name: facts only, with the first line of each description as summary, and needs, what it needs to work: a secret, something a runner must have, each with how to get it and whether it is met now, and for an agent the policy lines its role needs. They can be read before anything is added, and an unmet one stops no add. The whole package is read from GET /api/v0/packages/{kind}/{id}.\n\n" +
 			"Today these are the built-ins: the packages of the public registry repository, StaysUp/agentbus-registry, bundled into this release. " +
 			"A folder of that repository holds one kind, one file per package: agents/ holds the agent packages, and agents/founder.yaml is the agent package founder. " +
 			"A build from source that was not packed (tools/pack-registry.sh) carries none of the registry's. " +
@@ -1257,7 +1258,7 @@ var packageRoutes = []route{
 		idDoc:   "The package's name, such as founder.",
 		tag:     "Packages",
 		summary: "Get a package",
-		doc: "One package, whole: its header, its inputs and its spec, the body of its kind's create request with $inputs.<name> where an input's value goes. " +
+		doc: "One package, whole: its header, its inputs, its needs as the file has them (the list says which are met) and its spec, the body of its kind's create request with $inputs.<name> where an input's value goes. " +
 			"kind is the singular word, agent, while the registry repository's folder is plural: agents/founder.yaml is GET /api/v0/packages/agent/founder.",
 		replies: []reply{ok(200, packages.Package{}, "The package."), badRequest, fail(404, "No such package.")},
 		at:      atNothing,

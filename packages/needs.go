@@ -1,10 +1,12 @@
 package packages
 
-// What an agent package needs: today the policy lines its role needs, which
-// go on the key of an agent made from it. The dependencies a role has (a
-// harness, a local server, another package) will be fields beside policy;
-// until control matches runners to them (0.7.6), a field here that is not
-// policy is refused, so none is taken and then ignored.
+// What a package needs, as its file declares it: the secret its service takes
+// (an integration's), what a runner's machine must have, and the policy lines
+// its role needs (an agent's), which go on the key of an agent made from it.
+// Each need but policy says how a person meets it, in the package's own words:
+// no code here or in control knows a package by its name. AgentBus installs
+// none of them, and an unmet one stops no add. Whether one is met is control's
+// to say (api/needs.go).
 
 import (
 	"strconv"
@@ -13,9 +15,25 @@ import (
 	"github.com/staysup/agentbus/policy"
 )
 
+// MaxHow bounds a need's how, in bytes.
+const MaxHow = 1024
+
 // Needs is what a package needs to do its job.
 type Needs struct {
-	Policy *policy.Spec `json:"policy,omitempty" doc:"The lines the role needs, in the shape a key's policy has: allow and forbid. An agent made from the package gets them on its own key, unless the create sends policy. They only take away: the key that makes the agent must hold each allow line. Absent: the agent keeps every line of the key that makes it."`
+	Secret *SecretNeed  `json:"secret,omitempty" doc:"For an integration whose service takes a secret, always: how to get it. The secret is integration/<package>. Absent: the service takes none."`
+	Runner []RunnerNeed `json:"runner,omitempty" doc:"What a runner's machine must have. AgentBus never installs it."`
+	Policy *policy.Spec `json:"policy,omitempty" doc:"For an agent: the lines the role needs, in the shape a key's policy has: allow and forbid. An agent made from the package gets them on its own key, unless the create sends policy. They only take away: the key that makes the agent must hold each allow line. Absent: the agent keeps every line of the key that makes it."`
+}
+
+// SecretNeed is the secret an integration's service takes.
+type SecretNeed struct {
+	How string `json:"how" doc:"How a person gets the secret, such as which token to make, with which rights, and where. Plain text, at most 1024 bytes."`
+}
+
+// RunnerNeed is one thing a runner's machine must have.
+type RunnerNeed struct {
+	Name string `json:"name" doc:"What it is: a harness, as a runner reports it, such as codex, or another name, such as browseros, which no runner can report yet."`
+	How  string `json:"how" doc:"How a person installs it. Plain text, at most 1024 bytes."`
 }
 
 // Lines are the lines the key of an agent made from p gets, a copy. A package
@@ -27,31 +45,64 @@ func (p Package) Lines() policy.Spec {
 	return p.Needs.Policy.Clone()
 }
 
-// needsOf reads m's needs, of a package of kind: its lines are checked by the
-// check a sent policy gets (policy.SpecOf). An empty one is refused: it reads
-// as "needs nothing", and would leave an agent every line of its maker.
+// HowOnRunner is how a person installs name on a runner's machine, in p's own
+// words, or "" when p does not list it.
+func (p Package) HowOnRunner(name string) string {
+	if p.Needs != nil {
+		for _, n := range p.Needs.Runner {
+			if n.Name == name {
+				return n.How
+			}
+		}
+	}
+	return ""
+}
+
+// needsOf reads m's needs, of a package of kind. An empty one is refused: it
+// reads as "needs nothing", and would leave an agent every line of its maker.
 func needsOf(m map[string]any, kind string) (*Needs, *Refusal) {
 	v, present := m["needs"]
 	if !present {
 		return nil, nil
 	}
-	if kind != KindAgent {
-		return nil, refuse("needs", "only an agent package has needs in this release")
+	if kind != KindAgent && kind != KindIntegration {
+		return nil, refuse("needs", "only an agent or an integration package has needs")
 	}
 	fields, ok := v.(map[string]any)
 	if !ok {
-		return nil, refuse("needs", "must be an object with policy")
+		return nil, refuse("needs", "must be an object with secret, runner or policy")
 	}
+	var n Needs
+	var r *Refusal
 	for _, k := range sortedKeys(fields) {
-		if k != "policy" {
-			return nil, refuse("needs."+k, "is not supported; needs has policy only in this release")
+		switch {
+		case k == "policy" && kind == KindAgent:
+			n.Policy, r = policyNeed(fields[k])
+		case k == "policy":
+			r = refuse("needs.policy", "only an agent package has policy lines")
+		case k == "secret" && kind == KindIntegration:
+			n.Secret, r = secretNeed(fields[k])
+		case k == "secret":
+			r = refuse("needs.secret", "only an integration package needs a secret")
+		case k == "runner":
+			n.Runner, r = runnerNeeds(fields[k])
+		default:
+			r = refuse("needs."+k, "is not supported; needs has secret, runner and policy")
+		}
+		if r != nil {
+			return nil, r
 		}
 	}
-	pv, present := fields["policy"]
-	if !present {
-		return nil, refuse("needs", "holds nothing; leave it out, and the agent keeps every line of the key that makes it")
+	if len(fields) == 0 {
+		return nil, refuse("needs", "holds nothing; leave it out")
 	}
-	tree, ok := pv.(map[string]any)
+	return &n, nil
+}
+
+// policyNeed reads needs.policy by the check a sent policy gets
+// (policy.SpecOf).
+func policyNeed(v any) (*policy.Spec, *Refusal) {
+	tree, ok := v.(map[string]any)
 	if !ok {
 		return nil, refuse("needs.policy", "must be an object with allow and forbid")
 	}
@@ -63,9 +114,77 @@ func needsOf(m map[string]any, kind string) (*Needs, *Refusal) {
 		return nil, refuse(join("needs.policy", bad.Field), "%s", bad.Why)
 	}
 	if s.Allow == nil && len(s.Forbid) == 0 {
-		return nil, refuse("needs.policy", "takes nothing away; leave needs out, and the agent keeps every line of the key that makes it")
+		return nil, refuse("needs.policy", "takes nothing away; leave it out, and the agent keeps every line of the key that makes it")
 	}
-	return &Needs{Policy: &s}, nil
+	return &s, nil
+}
+
+func secretNeed(v any) (*SecretNeed, *Refusal) {
+	m, ok := v.(map[string]any)
+	if !ok {
+		return nil, refuse("needs.secret", "must be an object with how")
+	}
+	for _, k := range sortedKeys(m) {
+		if k != "how" {
+			return nil, refuse("needs.secret."+k, "is not supported; a secret need has how only, and the secret is integration/<package>")
+		}
+	}
+	how, r := howOf(m, "needs.secret")
+	if r != nil {
+		return nil, r
+	}
+	return &SecretNeed{How: how}, nil
+}
+
+func runnerNeeds(v any) ([]RunnerNeed, *Refusal) {
+	list, ok := v.([]any)
+	if !ok || len(list) == 0 {
+		return nil, refuse("needs.runner", "must be a list of objects with name and how")
+	}
+	var out []RunnerNeed
+	seen := map[string]bool{}
+	for i, e := range list {
+		field := "needs.runner[" + strconv.Itoa(i) + "]"
+		m, ok := e.(map[string]any)
+		if !ok {
+			return nil, refuse(field, "must be an object with name and how")
+		}
+		for _, k := range sortedKeys(m) {
+			if k != "name" && k != "how" {
+				return nil, refuse(field+"."+k, "is not supported; a runner need has name and how")
+			}
+		}
+		name, _ := m["name"].(string)
+		if !NameShape.MatchString(name) {
+			return nil, refuse(field+".name", "is required: a lowercase letter, then up to 63 lowercase letters, digits and underscores")
+		}
+		if seen[name] {
+			return nil, refuse(field+".name", "%s is listed twice", name)
+		}
+		seen[name] = true
+		how, r := howOf(m, field)
+		if r != nil {
+			return nil, r
+		}
+		out = append(out, RunnerNeed{Name: name, How: how})
+	}
+	return out, nil
+}
+
+// howOf is m's how, the text of the need at field: a person reads it as it is.
+func howOf(m map[string]any, field string) (string, *Refusal) {
+	field += ".how"
+	s, ok := m["how"].(string)
+	if s = strings.TrimSpace(s); !ok || s == "" {
+		return "", refuse(field, "is required: how a person gets it, in plain text")
+	}
+	if len(s) > MaxHow {
+		return "", refuse(field, "must be at most %d bytes", MaxHow)
+	}
+	if r := noInputs(s, field); r != nil {
+		return "", r
+	}
+	return s, nil
 }
 
 // noInputs refuses an expression anywhere in v: a role's lines are the
@@ -86,7 +205,7 @@ func noInputs(v any, field string) *Refusal {
 		}
 	case string:
 		if strings.Contains(v, "$inputs") || strings.Contains(v, "${") {
-			return refuse(field, "takes no input: the lines are the package's own")
+			return refuse(field, "takes no input: what a package needs is its own to say")
 		}
 	}
 	return nil

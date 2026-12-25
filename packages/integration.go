@@ -35,6 +35,12 @@ func checkIntegration(p Package) *Refusal {
 	if rec.Name != p.Package {
 		return refuse("spec.name", "must be the package's name, %s: its integration has that name, and its secret is integration/%s", p.Package, p.Package)
 	}
+	switch declared := p.Needs != nil && p.Needs.Secret != nil; {
+	case rec.Secret != "" && !declared:
+		return refuse("needs.secret", "is required: the service takes a secret, and how says how a person gets it")
+	case rec.Secret == "" && declared:
+		return refuse("needs.secret", "the service takes no secret (spec.mcp.auth none)")
+	}
 	return nil
 }
 

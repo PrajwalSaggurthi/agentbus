@@ -496,6 +496,9 @@ type Request struct {
 	// told its agent's name and description (agentText). An empty AgentName
 	// tells it nothing.
 	AgentName, AgentDescription string
+	// Install is how to install Harness, in the words of the package the agent
+	// was made from (jobs.TurnAgent.Install). Empty: the harness's own hint.
+	Install string
 	// AgentHome: the saved agent's home is its own (agents.HomeAgent): the
 	// turn's harness reads and keeps its config in the agent's home on this
 	// runner (Config.AgentHomes), in every mode and on every login, and
@@ -608,14 +611,18 @@ func (t *Turn) Done() <-chan struct{} { return t.done }
 func (t *Turn) Ended() Ended { <-t.done; return t.end }
 
 // missingAgent is the fixed reply when agent's program is not on the service's
-// PATH. The program has the agent's name.
-func missingAgent(agent string) string {
+// PATH. The program has the agent's name. install is how to install it, or ""
+// for the harness's own hint.
+func missingAgent(agent, install string) string {
+	cannot := "agent " + agent + " cannot start: the program " + agent + " is not on the service's PATH. "
+	if install != "" {
+		return cannot + install
+	}
 	product := ""
 	if h, ok := harness.Get(agent); ok {
 		product = h.Info().InstallHint()
 	}
-	return "agent " + agent + " cannot start: the program " + agent + " is not on the service's PATH. " +
-		"Install " + product + " and run " + agent + " once to sign in, then try again. " +
+	return cannot + "Install " + product + " and run " + agent + " once to sign in, then try again. " +
 		"If it is installed, start agentbus from a shell where " + agent + " runs."
 }
 
@@ -706,7 +713,7 @@ func (e *Engine) Start(req Request) (*Turn, error) {
 	}
 	return e.start(turn{harness: req.Harness, folder: req.Folder, continuity: continuity, context: context, newCopy: newCopy, folderRef: req.FolderRef, workspace: req.Workspace, copy: req.Copy, wallNoSockets: req.WallNoSockets, sandbox: req.Copy && req.Sandbox, cache: req.Cache, temp: req.Temp, session: id, id: req.Turn,
 		model: model, prompt: req.Prompt, key: req.IdempotencyKey,
-		agentID: req.AgentID, agentName: req.AgentName, agentDescription: req.AgentDescription, agentHome: req.AgentHome, access: req.Access, keyEnv: req.KeyEnv, origin: req.Origin, askedApart: req.AskedApart, note: req.Note, root: req.Root, depth: req.Depth,
+		agentID: req.AgentID, agentName: req.AgentName, agentDescription: req.AgentDescription, install: req.Install, agentHome: req.AgentHome, access: req.Access, keyEnv: req.KeyEnv, origin: req.Origin, askedApart: req.AskedApart, note: req.Note, root: req.Root, depth: req.Depth,
 		token: req.Token, apiURL: req.APIURL, standIn: req.StandIn, ownLogin: req.OwnLogin, homeLogin: req.HomeLogin, signin: req.Signin, allowOnce: req.AllowOnce, recorded: req.Recorded,
 		settings: req.Settings, rulesErr: req.RulesError})
 }
@@ -952,7 +959,7 @@ func (e *Engine) next(req Request) (*Turn, error) {
 	t := turn{next: true, harness: agent, folder: c.Folder, folderRef: c.FolderRef, workspace: req.Workspace, copy: req.Copy, wallNoSockets: req.WallNoSockets, sandbox: req.Copy && req.Sandbox, cache: req.Cache, temp: req.Temp, session: session, id: req.Turn, resumeID: c.ResumeID, replayFrom: from,
 		recoveredFrom: recovered, recoveredWhy: recoveredWhy, continuity: continuity, model: model,
 		prompt: req.Prompt, context: context, key: req.IdempotencyKey,
-		agentID: agentID, agentName: req.AgentName, agentDescription: req.AgentDescription, agentHome: req.AgentHome, access: access, keyEnv: keyEnv, origin: req.Origin, askedApart: req.AskedApart, note: req.Note, root: req.Root, depth: req.Depth,
+		agentID: agentID, agentName: req.AgentName, agentDescription: req.AgentDescription, install: req.Install, agentHome: req.AgentHome, access: access, keyEnv: keyEnv, origin: req.Origin, askedApart: req.AskedApart, note: req.Note, root: req.Root, depth: req.Depth,
 		token: req.Token, apiURL: req.APIURL, standIn: req.StandIn, ownLogin: req.OwnLogin, homeLogin: req.HomeLogin, signin: req.Signin, allowOnce: req.AllowOnce, recorded: req.Recorded,
 		settings: req.Settings, rulesErr: req.RulesError}
 	// The earlier turns as text say it themselves (headNow), and a turn
@@ -1090,6 +1097,7 @@ type turn struct {
 	agentID                  ids.AgentID // the saved agent
 	agentName                string      // its name (Request.AgentName)
 	agentDescription         string      // its description (Request.AgentDescription)
+	install                  string      // how to install its harness (Request.Install)
 	agentHome                bool        // its harness runs in the agent's own home (Request.AgentHome)
 	access                   string      // how it reaches its model
 	keyEnv                   string      // for openrouter: the name of the key's variable
@@ -1189,7 +1197,7 @@ func (e *Engine) start(t turn) (*Turn, error) {
 		// is stored. The reply never quotes PATH: it names the person's home
 		// folder and tools.
 		e.cfg.Logf("run.refused agent=%s program=%s reason=not_on_path", t.harness, t.harness)
-		return nil, refuse(http.StatusBadRequest, missingAgent(t.harness))
+		return nil, refuse(http.StatusBadRequest, missingAgent(t.harness, t.install))
 	case err != nil:
 		return nil, refuse(http.StatusInternalServerError, "the agent could not be started")
 	}

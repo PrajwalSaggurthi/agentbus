@@ -26,15 +26,22 @@ import (
 	"github.com/staysup/agentbus/testwait"
 )
 
+// ghHow is how a person gets gh's secret, in its package's words.
+const ghHow = "Make a token at the made-up service."
+
 // ghPackage is a made-up package named gh, its service at base; mcp is more
 // of its mcp form's fields.
 func ghPackage(base, mcp string) string {
+	needs := ""
+	if !strings.Contains(mcp, "auth: none") {
+		needs = "needs: {secret: {how: " + ghHow + "}}\n"
+	}
 	return `package: gh
 kind: integration
 version: 1
 title: GH
 description: A made-up service.
-spec:
+` + needs + `spec:
   name: gh
   title: GH
   mcp:
@@ -736,7 +743,7 @@ func TestUncheckedIsNotReady(t *testing.T) {
 	if err := e.api.cfg.Integrations.Remove(integration.Caller{}, "gh", nil); err != nil {
 		t.Fatal(err)
 	}
-	bundle(t, e, map[string]string{"gh": "package: gh\nkind: integration\nversion: 1\ntitle: GH\ndescription: Git alone.\nspec:\n  name: gh\n  git:\n    endpoint: " + f.srv.URL + "/git\n    user: x\n"})
+	bundle(t, e, map[string]string{"gh": "package: gh\nkind: integration\nversion: 1\ntitle: GH\ndescription: Git alone.\nneeds: {secret: {how: Make one.}}\nspec:\n  name: gh\n  git:\n    endpoint: " + f.srv.URL + "/git\n    user: x\n"})
 	if code, raw := with(t, e, token, "POST", "/api/v0/integrations", addGHBody); code != http.StatusCreated {
 		t.Fatalf("with no MCP server: %d %s", code, raw)
 	}

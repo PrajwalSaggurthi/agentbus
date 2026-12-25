@@ -888,6 +888,21 @@ func start(c config) (*service, error) {
 		}
 		return ""
 	})}
+	// The packages control serves: the built-ins this binary carries. A
+	// packed file this build's check refuses stops the start, as the release
+	// was packed from a registry it cannot read.
+	var pkgs *packages.Set
+	if c.mode != modeRunner {
+		if c.testPackages != "" {
+			pkgs, err = packages.Load(os.DirFS(c.testPackages), packages.SourceBuiltin)
+		} else {
+			pkgs, err = packages.Builtin()
+		}
+		if err != nil {
+			st.Close()
+			return nil, err
+		}
+	}
 	// The relay's gateways, which record the runners' calls it carries.
 	var relayGws []*gateway.Gateway
 	if c.hasEngine() {
@@ -1009,7 +1024,7 @@ func start(c config) (*service, error) {
 			relay[relayProvider(p.Name)] = relayed(jobs.Upstream{URL: c.providerURL(p), Access: p.Name, Key: modelKey(p.Key, "", p.KeyLabel)}, chatcompletions.Adapter{})
 		}
 		js, err := jobs.New(jobs.Config{Queue: q, TurnKeys: turnKeys, EnrollToken: enrollToken, Version: build(debug.ReadBuildInfo()).Version,
-			Heartbeat: c.heartbeat, ProbeEvery: c.probeEvery, Agents: saved, Settings: cfgStore,
+			Heartbeat: c.heartbeat, ProbeEvery: c.probeEvery, Agents: saved, Packages: pkgs, Settings: cfgStore,
 			Blobs: bs, Sweeper: blobSweep, Record: st, History: st, Relay: relay, Secrets: secrets})
 		if err != nil {
 			closeQ()
@@ -1223,24 +1238,6 @@ func start(c config) (*service, error) {
 	var toolReg *toolreg.Registry
 	if c.mode != modeRunner {
 		if toolReg, err = toolreg.Open(filepath.Join(c.home, settings.ToolsFile)); err != nil {
-			ln.Close()
-			svcLog.Close()
-			st.Close()
-			closeQ()
-			return nil, err
-		}
-	}
-	// The packages control serves: the built-ins this binary carries. A
-	// packed file this build's check refuses stops the start, as the release
-	// was packed from a registry it cannot read.
-	var pkgs *packages.Set
-	if c.mode != modeRunner {
-		if c.testPackages != "" {
-			pkgs, err = packages.Load(os.DirFS(c.testPackages), packages.SourceBuiltin)
-		} else {
-			pkgs, err = packages.Builtin()
-		}
-		if err != nil {
 			ln.Close()
 			svcLog.Close()
 			st.Close()

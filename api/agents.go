@@ -39,9 +39,11 @@ type SavedAgent struct {
 	Model       string            `json:"model,omitempty" doc:"The model, passed as --model. Absent: the harness's own default."`
 	KeyEnv      string            `json:"key_env,omitempty" doc:"For openrouter: the name of the variable the agent's CLI reads its key from. It holds only a placeholder: control's relay adds the key, the secret model/openrouter. Control reads no key from its environment. Never the key."`
 	KeyID       string            `json:"key_id" doc:"The id of the agent's own key, made with it: its turns act with it. It has no value, and GET /api/v0/keys lists it. Revoking it, or a key above it, ends the agent's work: it takes no new turn. Removing the agent ends it, and every key and agent made below it."`
-	From        *event.PackageRef `json:"from,omitempty" doc:"The package the agent was made from: its name and version, kept as made and read-only. Absent for an agent made without one. Nothing reads it when a turn runs: the agent's own fields are the whole agent."`
+	From        *event.PackageRef `json:"from,omitempty" doc:"The package the agent was made from: its name and version, kept as made and read-only. Absent for an agent made without one. The agent's own fields say how its turns run; the package of that name in this release says what it needs (ready)."`
 	Mode        string            `json:"mode" doc:"What the agent may do, and every session of it: direct (acts as you: works where it is pointed, the folder as it is too, and may apply), copy (works in its own copy; you apply) or sandbox (its own copy, under the permission rules, which decide what it may run and reach). A copy or sandbox agent always works in a copy, and a sandbox agent in a sandbox workspace: a turn of it in a workspace that gives more room (one that works in the folder as it is, or a copy one for a sandbox agent) is refused with 409. Whoever opens a session never picks it."`
 	Home        string            `json:"home" doc:"Whose setup the agent's harness reads: person (the person's own config folder, as before) or agent (a config folder of the agent's own on each machine that runs it, kept across its sessions, with only the tool's login shared: the local login, at its default place on that machine only, so a CODEX_HOME of the person's own is not reached). Set when the agent is created, and fixed after."`
+	Ready       bool              `json:"ready" doc:"All its package needs is met now: a runner seen in the last minute reports each thing the package says a runner must have. True for an agent made from no package, or from one that needs nothing or is not in this release. It does not say whether the agent's own harness is installed or signed in: GET /api/v0/harnesses does."`
+	Why         string            `json:"why,omitempty" doc:"When not ready: the need that is not met, with how to meet it, in the package's own words."`
 	Created     time.Time         `json:"created"`
 	Updated     time.Time         `json:"updated"`
 	Warnings    []string          `json:"warnings,omitempty" doc:"On the reply to a create: what in its key's policy matches nothing now. On the reply to a rename: the policy lines that name the agent by its old name, and so match nothing now."`
@@ -78,8 +80,14 @@ const (
 	tooManyAgs  = "too many agents; remove some first"
 )
 
-func (a *API) saved(ag agents.Agent) SavedAgent {
-	return SavedAgent{ID: ag.ID, Name: ag.Name, Description: ag.Description, Owner: ag.Owner, Harness: ag.Harness, Access: ag.Access, Model: ag.Model,
+// saved is ag as c reads it. found is onRunners, one for a whole list.
+func (a *API) saved(c *caller, ag agents.Agent, found func() (map[string]bool, error)) SavedAgent {
+	var p packages.Package
+	if ag.From != nil {
+		p, _ = a.cfg.Packages.Get(packages.KindAgent, ag.From.Package)
+	}
+	_, why := a.needsNow(c, p, nil, found)
+	return SavedAgent{Ready: why == "", Why: why, ID: ag.ID, Name: ag.Name, Description: ag.Description, Owner: ag.Owner, Harness: ag.Harness, Access: ag.Access, Model: ag.Model,
 		KeyEnv: ag.KeyEnv, KeyID: ag.KeyID, From: ag.From, Mode: ag.Mode, Home: ag.Home, Created: ag.Created, Updated: ag.Updated}
 }
 
@@ -92,12 +100,12 @@ func (a *API) listSaved(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	list := a.cfg.Agents.List()
-	out := make([]SavedAgent, 0, len(list))
+	out, found := make([]SavedAgent, 0, len(list)), a.onRunners()
 	c := callerOf(r)
 	for _, ag := range list {
 		// One the caller's policy may not read is left out.
 		if in, err := c.keeps("listAgents", agentNamed(ag), run.Nowhere); err == nil && in {
-			out = append(out, a.saved(ag))
+			out = append(out, a.saved(c, ag, found))
 		}
 	}
 	writeJSON(w, http.StatusOK, AgentList{out})
@@ -116,7 +124,7 @@ func (a *API) getSaved(w http.ResponseWriter, r *http.Request, id string) {
 		writeError(w, http.StatusNotFound, noAgent)
 		return
 	}
-	writeJSON(w, http.StatusOK, a.saved(ag))
+	writeJSON(w, http.StatusOK, a.saved(callerOf(r), ag, a.onRunners()))
 }
 
 func (a *API) createSaved(w http.ResponseWriter, r *http.Request) {
@@ -209,7 +217,7 @@ func (a *API) createAgent(w http.ResponseWriter, r *http.Request, f agents.Field
 	if a.agentFailed(w, r, err) {
 		return
 	}
-	out := a.saved(ag)
+	out := a.saved(callerOf(r), ag, a.onRunners())
 	out.Warnings = lines.Warnings(a.existsFor(callerOf(r)))
 	writeJSON(w, http.StatusCreated, out)
 }
@@ -282,7 +290,7 @@ func (a *API) updateSaved(w http.ResponseWriter, r *http.Request, id string) {
 	if a.agentFailed(w, r, err) {
 		return
 	}
-	out := a.saved(ag)
+	out := a.saved(callerOf(r), ag, a.onRunners())
 	if renamed {
 		out.Warnings = a.linesNaming(callerOf(r), old.Name)
 	}

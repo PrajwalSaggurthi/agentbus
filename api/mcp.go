@@ -202,7 +202,7 @@ func (a *API) toolList(r *http.Request) []mcpTool {
 	out := []mcpTool{}
 	usable := map[string]bool{} // integrations whose calls can go
 	for _, rec := range a.cfg.Integrations.List() {
-		usable[rec.Name] = a.edge().Usable(rec) == nil
+		usable[rec.Name] = a.integrationNeeds(c, rec) == ""
 	}
 	for _, st := range a.toolSnap.Load().list {
 		title := ""

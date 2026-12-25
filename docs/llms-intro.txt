@@ -147,7 +147,8 @@ runs your commands in its own sandbox: codex in a Direct folder). Run it in your
 An integration is another service, such as GitHub, that the person added from its package.
 Its token is set after, so one can be added and not ready yet: it then takes no call and lists no tool
 (`GET /api/v0/integrations` lists them, each with `ready` or not, and in `packages` those the person
-could add; if you may not add one or set its token, ask them). The service decides what the token may reach.
+could add, each with its `needs`: a secret, or something a runner must have, with `how` to get it. A saved
+agent shows `ready` and `why` too. An unmet need stops no add; AgentBus installs nothing; if you may not add one or set its token, ask them). The service decides what the token may reach.
 Its tools are among yours as `<integration>_<tool>`, such as `github_create_pull_request`, when the rules
 allow them. AgentBus adds the person's credential at its edge; you never hold it, and need none. Each call
 is recorded, with its repository. A call refused because the integration's secret was set again while it ran sent nothing:
