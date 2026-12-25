@@ -158,3 +158,46 @@ func TestDirIsPrivate(t *testing.T) {
 		t.Errorf("mode %v", fi.Mode().Perm())
 	}
 }
+
+// A rotation whose new file cannot be opened loses no line and does not end
+// the log: lines go on into the file already open, and a later line tries
+// again. The folder moved away stands for any reason the open fails, such as
+// a process out of file descriptors.
+func TestLogRotatesOnceItsFileCanBeOpenedAgain(t *testing.T) {
+	top := t.TempDir()
+	logs, away := filepath.Join(top, "logs"), filepath.Join(top, "away")
+	if err := Dir(logs); err != nil {
+		t.Fatal(err)
+	}
+	l, err := Open(filepath.Join(logs, "service.log"), 60, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer l.Close()
+	l.Printf("before the rotation, a line of some length")
+	if err := os.Rename(logs, away); err != nil {
+		t.Fatal(err)
+	}
+	l.Printf("while the file cannot be opened")
+	if err := os.Rename(away, logs); err != nil {
+		t.Fatal(err)
+	}
+	l.Printf("after it can be opened again")
+
+	old, err := os.ReadFile(filepath.Join(logs, "service.log.1"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, want := range []string{"before the rotation", "while the file cannot be opened"} {
+		if !strings.Contains(string(old), want) {
+			t.Errorf("service.log.1 lacks %q: %q", want, old)
+		}
+	}
+	b, err := os.ReadFile(filepath.Join(logs, "service.log"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(string(b), "after it can be opened again") || strings.Count(string(b), "\n") != 1 {
+		t.Errorf("service.log: %q", b)
+	}
+}

@@ -42,7 +42,8 @@ func openPrivate(path string) (*os.File, error) {
 
 // Log is a line log in one file that rotates by size: when a line would take
 // the file past Max bytes, the file becomes <path>.1 (replacing any older one)
-// and a new file starts. At most about 2×Max bytes are kept.
+// and a new file starts. At most about 2×Max bytes are kept, unless the new
+// file cannot be opened: then the old one grows until it can be.
 type Log struct {
 	mu   sync.Mutex
 	path string
@@ -96,11 +97,13 @@ func (l *Log) Printf(format string, args ...any) {
 		return
 	}
 	if l.size > 0 && l.size+int64(len(line)) > l.max {
-		l.f.Close()
-		l.f = nil
+		// The old file is closed only once the new one is open. When the open
+		// fails (no descriptor free, say), lines go on into the old file, past
+		// Max, and the next line tries again.
+		old := l.f
 		_ = os.Rename(l.path, l.path+".1")
-		if err := l.open(); err != nil {
-			return
+		if err := l.open(); err == nil {
+			old.Close()
 		}
 	}
 	n, _ := io.WriteString(l.f, line)
